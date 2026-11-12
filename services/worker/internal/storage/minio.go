@@ -14,11 +14,35 @@ import (
 
 type Client struct {
 	mc        *minio.Client
+	aliyun    bool
+	endpoint  string
+	accessKey string
+	secretKey string
+	useSSL    bool
 	bucket    string
 	publicURL string
 }
 
 func New(endpoint, accessKey, secretKey, bucket, publicURL string, useSSL bool) (*Client, error) {
+	endpoint = strings.TrimSpace(endpoint)
+	endpoint = strings.TrimPrefix(endpoint, "https://")
+	endpoint = strings.TrimPrefix(endpoint, "http://")
+	endpoint = strings.TrimRight(endpoint, "/")
+	publicURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	if isAliyunOSSHost(endpoint) {
+		if strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" || strings.TrimSpace(bucket) == "" {
+			return nil, fmt.Errorf("aliyun oss config is incomplete")
+		}
+		return &Client{
+			aliyun:    true,
+			endpoint:  endpoint,
+			accessKey: strings.TrimSpace(accessKey),
+			secretKey: strings.TrimSpace(secretKey),
+			useSSL:    useSSL,
+			bucket:    strings.Trim(bucket, "/"),
+			publicURL: publicURL,
+		}, nil
+	}
 	mc, err := minio.New(endpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),
 		Secure: useSSL,
@@ -55,6 +79,9 @@ func New(endpoint, accessKey, secretKey, bucket, publicURL string, useSSL bool) 
 }
 
 func (c *Client) Upload(ctx context.Context, objectName, contentType string, r io.Reader, size int64) (string, error) {
+	if c.aliyun {
+		return c.uploadAliyun(ctx, objectName, contentType, r, size)
+	}
 	_, err := c.mc.PutObject(ctx, c.bucket, objectName, r, size, minio.PutObjectOptions{
 		ContentType:        contentType,
 		ContentDisposition: "inline",
@@ -66,6 +93,9 @@ func (c *Client) Upload(ctx context.Context, objectName, contentType string, r i
 }
 
 func (c *Client) ReadAll(ctx context.Context, objectName string, maxBytes int64) ([]byte, error) {
+	if c.aliyun {
+		return c.readAliyun(ctx, objectName, maxBytes)
+	}
 	object, err := c.mc.GetObject(ctx, c.bucket, objectName, minio.GetObjectOptions{})
 	if err != nil {
 		return nil, err
@@ -82,6 +112,9 @@ func (c *Client) ReadAll(ctx context.Context, objectName string, maxBytes int64)
 }
 
 func (c *Client) ObjectKeyFromURL(rawURL string) string {
+	if c.aliyun {
+		return c.aliyunObjectKey(rawURL)
+	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return ""

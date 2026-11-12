@@ -69,16 +69,17 @@ func aliyunPublicObjectURL(publicURL, endpoint, bucket, objectName string, useSS
 		return "", errPublicUnreachable
 	}
 	escaped := escapeOSSKey(objectName)
+	host := parsed.Host
+	prefix := ""
 	if isAliyunOSSHost(parsed.Hostname()) {
-		parsed.Host = aliyunVirtualHost(parsed.Host, bucket)
-		parsed.Path = "/" + escaped
+		host = aliyunVirtualHost(host, bucket)
 	} else {
-		parsed.Path = strings.TrimRight(parsed.Path, "/") + "/" + escaped
+		prefix = strings.Trim(parsed.EscapedPath(), "/")
+		if prefix != "" {
+			prefix += "/"
+		}
 	}
-	parsed.RawPath = ""
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	return parsed.String(), nil
+	return parsed.Scheme + "://" + host + "/" + prefix + escaped, nil
 }
 
 func ossStringToSign(method, contentType, date, objectACL, bucket, objectKey string) string {

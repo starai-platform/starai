@@ -358,6 +358,33 @@ func TestCorrectedSeedanceRecordKeepsCatalogRatioAndDuration(t *testing.T) {
 	}
 }
 
+func TestSeedanceResolutionAndAudioReachMetadata(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "ratio", "resolution", "generate_audio"},
+			"map": map[string]interface{}{
+				"ratio":          "aspect_ratio",
+				"resolution":     "metadata.resolution",
+				"generate_audio": "metadata.generate_audio",
+			},
+		},
+	}
+	got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", rule, nil, map[string]interface{}{
+		"prompt":         "city",
+		"ratio":          "9:16",
+		"duration":       float64(12),
+		"resolution":     "720p",
+		"generate_audio": false,
+	})
+	metadata, _ := got["metadata"].(map[string]interface{})
+	if metadata["resolution"] != "720p" || metadata["generate_audio"] != false {
+		t.Fatalf("metadata = %#v", got["metadata"])
+	}
+	if got["aspect_ratio"] != "9:16" || got["duration"] != float64(12) {
+		t.Fatalf("payload = %#v", got)
+	}
+}
+
 func TestSanitizeUpstreamPayloadUsesImagesForVeo(t *testing.T) {
 	payload := map[string]interface{}{
 		"model":            "veo_3_1-fast-fl",

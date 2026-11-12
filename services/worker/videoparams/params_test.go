@@ -358,6 +358,32 @@ func TestCorrectedSeedanceRecordKeepsCatalogRatioAndDuration(t *testing.T) {
 	}
 }
 
+func TestDoubaoSeedanceKeepsEveryReferenceImage(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"reference_images", "resolution"},
+			"map":     map[string]interface{}{"resolution": "metadata.resolution"},
+		},
+	}
+	got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", rule, nil, map[string]interface{}{
+		"prompt":           "city",
+		"resolution":       "720p",
+		"reference_images": []interface{}{"https://cdn.example/a.png", "https://cdn.example/b.png"},
+	})
+	if _, ok := got["image_url"]; ok {
+		t.Fatalf("collapsed image_url = %#v", got["image_url"])
+	}
+	metadata, _ := got["metadata"].(map[string]interface{})
+	content, _ := metadata["content"].([]interface{})
+	if len(content) != 2 || metadata["resolution"] != "720p" {
+		t.Fatalf("metadata = %#v", metadata)
+	}
+	first, _ := content[0].(map[string]interface{})
+	if first["role"] != "reference_image" {
+		t.Fatalf("first reference = %#v", first)
+	}
+}
+
 func TestSeedanceResolutionAndAudioReachMetadata(t *testing.T) {
 	rule := map[string]interface{}{
 		"upstream": map[string]interface{}{

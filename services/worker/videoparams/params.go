@@ -159,6 +159,7 @@ func BuildUpstreamVideoPayload(
 	if strings.EqualFold(upCfg.Adapter, "native_media") || strings.EqualFold(upCfg.Adapter, "aliyun_wan_video") || strings.EqualFold(upCfg.Adapter, "zex_video") {
 		out["_native_media_payload"] = true
 	}
+	attachDoubaoSeedanceReferences(modelName, out)
 	return SanitizeUpstreamPayload(out, "")
 }
 
@@ -460,6 +461,31 @@ func normalizeAspectRatioField(out map[string]interface{}) {
 	default:
 		out["aspect_ratio"] = strings.TrimSpace(fmt.Sprint(val))
 	}
+}
+
+func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}) {
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "doubao-seedance-2") {
+		return
+	}
+	refs := mediaURLList(out["reference_images"])
+	if len(refs) == 0 {
+		return
+	}
+	content := make([]interface{}, 0, len(refs))
+	for _, mediaURL := range refs {
+		content = append(content, map[string]interface{}{
+			"type":      "image_url",
+			"role":      "reference_image",
+			"image_url": map[string]interface{}{"url": mediaURL},
+		})
+	}
+	metadata, _ := out["metadata"].(map[string]interface{})
+	if metadata == nil {
+		metadata = map[string]interface{}{}
+	}
+	metadata["content"] = content
+	out["metadata"] = metadata
+	delete(out, "reference_images")
 }
 
 func promoteSoraImageURL(out map[string]interface{}) {

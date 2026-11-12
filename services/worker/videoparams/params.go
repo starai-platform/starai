@@ -87,6 +87,8 @@ func BuildUpstreamVideoPayload(
 			out["_preserve_video_params"] = true
 		}
 	}
+	// 用户选了 ratio 时，用它覆盖 orientation 的竖屏/横屏别名，避免 1:1、4:3 到不了上游。
+	applySubmittedRatio(out, upCfg, params)
 	out = ApplyUpstreamTransforms(out, runtimeRule, params)
 	if strings.EqualFold(upCfg.Adapter, "dola_seedance_30s") {
 		return buildDolaSeedancePayload(params)
@@ -416,6 +418,28 @@ func SanitizeUpstreamPayload(out map[string]interface{}, endpoint string) map[st
 func isVeoVideoModel(v interface{}) bool {
 	model := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
 	return strings.Contains(model, "veo")
+}
+
+func applySubmittedRatio(out map[string]interface{}, upCfg upstreamConfig, params map[string]interface{}) {
+	if params == nil {
+		return
+	}
+	raw, ok := params["ratio"]
+	if !ok || raw == nil || omitAutoValue(raw) {
+		return
+	}
+	key := ""
+	if mapped := upCfg.Map["ratio"]; mapped != "" {
+		key = mapped
+	} else if mapped := upCfg.Map["orientation"]; mapped != "" {
+		key = mapped
+	} else if mapped := upCfg.Map["aspect_ratio"]; mapped != "" {
+		key = mapped
+	}
+	if key == "" {
+		return
+	}
+	setPayloadValue(out, key, normalizeUpstreamValue(raw))
 }
 
 func normalizeAspectRatioField(out map[string]interface{}) {

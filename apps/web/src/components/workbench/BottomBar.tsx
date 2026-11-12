@@ -1448,8 +1448,10 @@ export function ChatTopTools({
 
                   <div className="mt-2 flex shrink-0 items-center justify-between gap-2 border-t border-gray-100 pt-2 dark:border-white/10">
                     <div className="min-w-0 truncate text-xs text-gray-500 sm:text-sm">
-                      {t("asset.selectedCount", { count: pickedRefs.length, max: maxReferenceImages })}
-                      {maxReferenceImages <= 1 && <span className="ml-2 text-xs text-gray-400">{t("asset.singleReferenceHint")}</span>}
+                      {Number.isFinite(maxReferenceImages)
+                        ? t("asset.selectedCount", { count: pickedRefs.length, max: maxReferenceImages })
+                        : t("asset.selectedAssetCount", { count: pickedRefs.length })}
+                      {Number.isFinite(maxReferenceImages) && maxReferenceImages <= 1 && <span className="ml-2 text-xs text-gray-400">{t("asset.singleReferenceHint")}</span>}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <button type="button" className="h-9 rounded-xl bg-gray-100 px-4 text-sm text-gray-600 dark:bg-white/10 dark:text-gray-300" onClick={() => setAssetOpen(false)}>

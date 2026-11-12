@@ -39,6 +39,8 @@ import {
   parseAudioRuntime,
   parseVideoRuntime,
   schemaDefaultsFromFields,
+  acceptsVideoReferenceImages,
+  videoSelectionError,
   type VideoMediaState,
 } from "@starai/shared-types";
 import { useNotificationPolling } from "@/hooks/useNotificationPolling";
@@ -1000,10 +1002,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   );
   const videoMentionsEnabled = isVideo && supportsVideoPromptReferences(model);
   const promptReferences = useMemo(() => videoMentionsEnabled ? videoPromptReferences(params, videoTaskMedia, model.runtime_rule) : [], [videoMentionsEnabled, params, videoTaskMedia, model.runtime_rule]);
-  const maxVideoAssetRefs =
-    videoConfig.upload_profile === "frame_pair"
-      ? videoConfig.reference_images?.max ?? 4
-      : videoConfig.max_reference_images ?? 1;
+  const referenceImageMode = isEnhancedVideoMaterial ? videoMaterialMode : undefined;
+  const maxVideoAssetRefs = acceptsVideoReferenceImages(videoConfig, referenceImageMode)
+    ? videoReferenceCapacity(videoConfig, videoMedia, referenceImageMode).reference_images
+    : 0;
   const promptPlaceholder = isChat
     ? t("workspace.placeholder.chat")
     : isVideo
@@ -1811,6 +1813,14 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       alert(t("canvas.node.referenceVisualRequired"));
       return;
     }
+    if (isVideo) {
+      const selectionError = videoSelectionError(workbenchInputSchema, params);
+      if (selectionError) {
+        const label = selectionError === "duration" ? t("video.duration") : selectionError === "resolution" ? t("video.resolution") : selectionError === "orientation" ? t("video.orientation") : t("video.ratio");
+        alert(`${label}不可用`);
+        return;
+      }
+    }
     const requestVersion = ++mediaRequestRef.current;
     mediaPollRef.current?.();
     setTaskStatus("pending");
@@ -2000,7 +2010,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             <Plus size={15} />
               <span className="hidden sm:inline">{t("common.newTask")}</span>
           </button>
-          <div className="relative" data-starai-history>
+          <div data-starai-history>
             <button
               onClick={openHistory}
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white text-gray-600 text-[13px] shadow-sm border border-gray-100 hover:border-gray-200 transition dark:bg-white/5 dark:text-gray-300 dark:border-white/10 dark:hover:border-white/20"
@@ -2009,29 +2019,6 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               <span className="hidden sm:inline">{t("common.history")}</span>
               <ChevronDown size={14} className="hidden sm:block" />
             </button>
-            {historyOpen && (
-              <div className="fixed sm:absolute left-4 right-4 sm:left-0 sm:right-auto sm:mt-2 sm:w-[300px] top-16 sm:top-auto soft-card p-2 z-30 max-h-[60vh] overflow-y-auto">
-                {historyItems.length === 0 ? (
-                  <div className="text-center text-xs text-gray-400 py-6">{ts(UI_TEXT.historyEmpty)}</div>
-                ) : (
-                  historyItems.map((item) => (
-                    <button
-                      key={`${item.kind}-${item.id}`}
-                      onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
-                      className="w-full text-left px-3 py-2 rounded-xl hover:bg-gray-50 transition dark:text-gray-200 dark:hover:bg-white/5"
-                    >
-                      <div className="text-sm text-gray-800 truncate dark:text-gray-100">
-                        {item.title || item.id}
-                      </div>
-                      <div className="text-[11px] text-gray-400 mt-0.5 flex items-center justify-between gap-2">
-                        <span>{new Date(item.updated_at).toLocaleString()}</span>
-                        {item.status && <span>{ts(statusLabel(item.status))}</span>}
-                      </div>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -2108,6 +2095,34 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
       {/* Scrollable main */}
       <div className={`flex-1 px-3 sm:px-5 w-full ${hasConversation ? "overflow-y-auto pb-5 sm:pb-6" : "overflow-y-auto max-lg:overflow-y-auto pb-2 sm:pb-3"} min-h-0`}>
+        {historyOpen && (
+          <div data-starai-history className="mx-auto mb-3 w-full max-w-[980px]">
+            <div className="soft-card max-h-[60vh] overflow-y-auto p-2">
+              {historyItems.length === 0 ? (
+                <div className="py-6 text-center text-xs text-gray-400">{ts(UI_TEXT.historyEmpty)}</div>
+              ) : (
+                <div className="flex flex-col gap-1">
+                  {historyItems.map((item) => (
+                    <button
+                      key={`${item.kind}-${item.id}`}
+                      type="button"
+                      onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
+                      className="w-full rounded-xl px-3 py-2 text-left transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/5"
+                    >
+                      <div className="truncate text-sm text-gray-800 dark:text-gray-100">
+                        {item.title || item.id}
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
+                        <span>{new Date(item.updated_at).toLocaleString()}</span>
+                        {item.status && <span>{ts(statusLabel(item.status))}</span>}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
         {messages.length === 0 && !taskOutput && !taskStatus ? (
           <div className="flex min-h-full flex-col">
             <div className="my-auto w-full py-3 max-lg:py-0">
@@ -2122,9 +2137,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   )}
                 </div>
                 <h1 className={clsx("text-base sm:text-xl font-bold text-gray-900 mb-1 sm:mb-1.5 dark:text-gray-100", (isImage || isVideo) && "tech-title")}>{modelName}</h1>
-                <p className="text-gray-500 text-[12px] sm:text-[13px] max-w-md mx-auto leading-relaxed line-clamp-3 sm:line-clamp-none">
-                  {modelDescription}
-                </p>
+                {!historyOpen && (
+                  <p className="text-gray-500 text-[12px] sm:text-[13px] max-w-md mx-auto leading-relaxed line-clamp-3 sm:line-clamp-none">
+                    {modelDescription}
+                  </p>
+                )}
                 {model.tags?.length > 0 && (
                   <div className="flex flex-wrap justify-center gap-1 sm:gap-1.5 mt-2 sm:mt-3">
                     {model.tags.slice(0, 6).map((tagText) => (
@@ -2576,7 +2593,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                               <ChatTopTools value={bottom} onChange={setBottom} showUpload={false} showAssets={false} />
                             )}
                           </>
-                        ) : (
+                        ) : maxVideoAssetRefs > 0 ? (
                           <ChatTopTools
                             value={bottom}
                             onChange={setBottom}
@@ -2588,7 +2605,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                             }
                             maxReferenceImages={maxVideoAssetRefs}
                           />
-                        )}
+                        ) : null}
                         <VideoTopControls
                           schema={workbenchInputSchema}
                           values={params}

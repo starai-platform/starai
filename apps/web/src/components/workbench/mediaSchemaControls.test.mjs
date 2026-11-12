@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, configureZexUploadProfile } from "../../../../admin/src/lib/multimedia-templates.ts";
-import { buildVideoTaskParams, selectVideoTaskMedia, parseVideoRuntime, videoReferenceCapacity, schemaCountConfig, enumLabel, schemaFieldEntries, isTopPlacementField, canonicalVideoSize, isSizeBasedVideoProfile, invalidVideoReferences } from "../../../../../packages/shared-types/src/videoModel.ts";
+import { buildVideoTaskParams, selectVideoTaskMedia, parseVideoRuntime, videoReferenceCapacity, acceptsVideoReferenceImages, referenceImageRejection, openReferenceUpload, finishReferenceUpload, videoOptionSchema, videoSelectionError, videoDurationScale, schemaCountConfig, enumLabel, schemaFieldEntries, isTopPlacementField, canonicalVideoSize, isSizeBasedVideoProfile, invalidVideoReferences } from "../../../../../packages/shared-types/src/videoModel.ts";
+const referenceUploadFns = { acceptsVideoReferenceImages, referenceImageRejection, openReferenceUpload, finishReferenceUpload };
 
 function sourceFile(path) {
   return ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -148,7 +149,7 @@ test("Seedance reference uploads and asset picks share one mixed-media budget", 
   const uploadSource = sourceFile("video/VideoUploadArea.tsx");
   const alerts = [];
   let uploads = 0;
-  const context = { exports: {}, React, useState: () => [false, () => {}], useI18n: () => ({ t: key => key, ts: key => key }), videoReferenceCapacity, ArrowRight: "arrow", Film: "film", Music2: "music", Plus: "plus", UserRound: "portrait", X: "close", SeedancePortraitDialog: "portrait-dialog", alert: message => alerts.push(message), uploadAsset: async file => { uploads++; return { url: file.name, name: file.name }; } };
+  const context = { exports: {}, React, useState: () => [false, () => {}], useI18n: () => ({ t: key => key, ts: key => key }), videoReferenceCapacity, ...referenceUploadFns, ArrowRight: "arrow", Film: "film", Music2: "music", Plus: "plus", UserRound: "portrait", X: "close", SeedancePortraitDialog: "portrait-dialog", alert: message => alerts.push(message), uploadAsset: async file => { uploads++; return { url: file.name, name: file.name }; } };
   execute(uploadSource.statements.filter(n => !ts.isImportDeclaration(n)).map(n => n.getText(uploadSource)).join("\n"), context);
   const grokConfig = { ...config, upload_profile: "aliyun_multimodal", max_reference_total: 7, reference_images: { max: 7 }, reference_videos: { max: 0 }, reference_audios: { max: 0 } };
   const grokTree = context.VideoUploadArea({ config: grokConfig, media: { ...media, reference_audios: [] }, mode: "reference", showBudgetNotice: false, onChange() {} });
@@ -203,7 +204,7 @@ test("Seedance reference uploads and asset picks share one mixed-media budget", 
 
 test("existing upload components and submitted materials follow the selected Zex shape and mode", () => {
   const source = sourceFile("video/VideoUploadArea.tsx");
-  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
+  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,...referenceUploadFns,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
   execute(source.statements.filter(n=>!ts.isImportDeclaration(n)).map(n=>n.getText(source)).join("\n"),ctx);
   const template=MULTIMEDIA_TEMPLATES.find(t=>t.key==="zex_seedance_2_0");
   const form=applyMultimediaTemplate({new_api_model:"",new_api_extra_params:"{}",runtime_rule:"{}"},template.key);
@@ -239,7 +240,7 @@ test("existing upload components and submitted materials follow the selected Zex
 
 test("MiniMax material combinations hide inactive stale uploads and submit only selected kinds", () => {
   const source = sourceFile("video/VideoUploadArea.tsx");
-  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
+  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,...referenceUploadFns,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
   execute(source.statements.filter(n=>!ts.isImportDeclaration(n)).map(n=>n.getText(source)).join("\n"),ctx);
   for (const key of ["zex_minimax_h3", "zex_minimax_h3_max"]) {
     const runtime = MULTIMEDIA_TEMPLATES.find(t=>t.key===key).runtime;
@@ -331,7 +332,7 @@ test("submit guards distinguish required first-frame video, optional first-frame
     [{ isVideo: false, isAudio: true, workbenchInputSchema: { required: ["voice"], properties: { voice: { type: "string", title: "音色 ID" } } }, params: { voice: "voice-id" } }, true],
   ]) {
     const alerts = [];
-    const context = { videoMentionsEnabled: false, promptReferences: [], invalidVideoReferences, isVideo: true, isAudio: false, isImage: false, prompt: "test prompt", videoConfig: {}, audioConfig: {}, imageRuntime: {}, workbenchInputSchema: {}, params: {}, schemaProperties: (schema) => schema.properties || {}, videoMedia: { reference_images: [] }, refImages: [], isMiniMaxH3: false, isGatewayVideo: false, videoMaterialMode: "text", isAliyunMultimodal: false, isAliyunHappyHorse: false, isVeoFramePair: false, isVeoReference: false, isOmniReference: false, t: (key) => key, ts: (key) => key, alert: (message) => alerts.push(message), ...overrides };
+    const context = { videoMentionsEnabled: false, promptReferences: [], invalidVideoReferences, videoSelectionError, isVideo: true, isAudio: false, isImage: false, prompt: "test prompt", videoConfig: {}, audioConfig: {}, imageRuntime: {}, workbenchInputSchema: {}, params: {}, schemaProperties: (schema) => schema.properties || {}, videoMedia: { reference_images: [] }, refImages: [], isMiniMaxH3: false, isGatewayVideo: false, videoMaterialMode: "text", isAliyunMultimodal: false, isAliyunHappyHorse: false, isVeoFramePair: false, isVeoReference: false, isOmniReference: false, t: (key) => key, ts: (key) => key, alert: (message) => alerts.push(message), ...overrides };
     context.videoReferenceBudget ||= { total: 0, limit: undefined };
     execute(`async function validate() { ${prefix}\nreturn true; }`, context);
     assert.equal(await context.validate(), expected ? true : undefined);
@@ -392,7 +393,7 @@ test("schema count menus narrow runtime capabilities and enforce ranges and cust
 
 test("video menus honor custom titles, explicit select widgets and top order", () => {
   const source = sourceFile("video/VideoOptionToolbar.tsx");
-  const ctx = { exports: {}, React, schemaFieldEntries, isTopPlacementField, FIELD_TITLE_KEY: { duration: "generic" }, useI18n: () => ({ t: s => s, ts: s => s }), SchemaForm: "form", renderFieldControl: (key) => key };
+  const ctx = { exports: {}, React, schemaFieldEntries, isTopPlacementField, videoOptionSchema, videoDurationScale, FIELD_TITLE_KEY: { duration: "generic" }, useI18n: () => ({ t: s => s, ts: s => s }), SchemaForm: "form", renderFieldControl: (key) => key };
   execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "fieldTitle").getText(source), ctx);
   assert.equal(ctx.fieldTitle(s => s, s => s, "duration", { title: "自定义时长" }), "自定义时长");
   execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "VideoTopControls").getText(source), ctx);
@@ -400,6 +401,22 @@ test("video menus honor custom titles, explicit select widgets and top order", (
   assert.deepEqual(elements(tree).filter(n => n.type === "span").map(n => n.props.children[0]), ["generate_audio", "priority"]);
   execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "renderFieldControl").getText(source), ctx);
   assert.equal(ctx.renderFieldControl("duration", { type: "integer", enum: [5, 10], "x-widget": "select" }, 5, () => {}).type, "form");
+  Object.assign(ctx, {
+    React,
+    videoDurationScale,
+    iconFor: () => "icon",
+    fieldTitle: (_t, _ts, _key, prop) => prop.title || "duration",
+    fieldDesc: () => "desc",
+    MediaOptionMenu: ({ activeLabel, children }) => ({ type: "menu", props: { activeLabel, children: children(() => {}) } }),
+  });
+  const picked = [];
+  const slider = ctx.renderFieldControl("duration", { type: "integer", minimum: 4, maximum: 15, multipleOf: 1, default: 5, "x-widget": "slider", title: "时长" }, 8, (key, val) => picked.push([key, val]));
+  assert.equal(slider.props.activeLabel, "8s");
+  const panel = elements(slider.props.children[0]());
+  const range = panel.find((node) => node.type === "input" && node.props.type === "range");
+  assert.deepEqual([range.props.min, range.props.max, range.props.step, range.props.value], [4, 15, 1, 8]);
+  range.props.onChange({ target: { value: "12" } });
+  assert.deepEqual(picked, [["duration", 12]]);
 });
 
 test("size-based video display retains a configured subset and presentation instead of expanding it", () => {
@@ -432,4 +449,16 @@ test("image schema fields remain editable and the same explicit size reaches quo
   execute(`var estimateBody = (${estimate.initializer.arguments[0].getText(source)})();`, ctx);
   assert.equal(JSON.parse(ctx.estimateBody).params.size, "800x1200");
   assert.equal(JSON.parse(ctx.estimateBody).params.count, 3);
+});
+
+test("open history hides the model intro and lists items in document flow", () => {
+  const source = sourceFile("ModelWorkspace.tsx");
+  const text = source.getFullText();
+  const panel = text.slice(text.indexOf("{historyOpen && ("), text.indexOf("{messages.length === 0"));
+  assert.equal(panel.includes("fixed"), false);
+  assert.equal(panel.includes("absolute"), false);
+  assert.match(panel, /flex flex-col gap-1/);
+  assert.match(panel, /loadTaskHistory\(item\.id\)/);
+  assert.match(panel, /loadConversation\(item\.id\)/);
+  assert.match(text, /\{!historyOpen && \([\s\S]{0,240}modelDescription/);
 });

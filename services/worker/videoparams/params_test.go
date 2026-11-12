@@ -289,6 +289,75 @@ func TestBuildAliyunHappyHorseI2VUsesFirstFrame(t *testing.T) {
 	}
 }
 
+func TestSubmittedRatioOverridesOrientationAlias(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "orientation", "reference_images"},
+			"map":     map[string]interface{}{"orientation": "aspect_ratio"},
+		},
+	}
+	for _, ratio := range []string{"1:1", "16:9", "9:16", "4:3", "3:4"} {
+		got := BuildUpstreamVideoPayload("video", "video-model", rule, nil, map[string]interface{}{
+			"prompt":           "city",
+			"orientation":      "portrait",
+			"ratio":            ratio,
+			"duration":         "10s",
+			"reference_images": []interface{}{"https://example.com/a.png"},
+		})
+		if got["aspect_ratio"] != ratio {
+			t.Fatalf("aspect_ratio = %#v, want %s; payload=%#v", got["aspect_ratio"], ratio, got)
+		}
+		if got["duration"] != float64(10) {
+			t.Fatalf("duration = %#v, want 10", got["duration"])
+		}
+		if got["image_url"] != "https://example.com/a.png" {
+			t.Fatalf("image_url = %#v", got["image_url"])
+		}
+	}
+}
+
+func TestSubmittedRatioUsesExplicitMap(t *testing.T) {
+	got := BuildUpstreamVideoPayload("video", "video-model", map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "ratio"},
+			"map":     map[string]interface{}{"ratio": "metadata.ratio"},
+		},
+	}, nil, map[string]interface{}{
+		"prompt":   "city",
+		"ratio":    "4:3",
+		"duration": float64(5),
+	})
+	metadata, _ := got["metadata"].(map[string]interface{})
+	if metadata["ratio"] != "4:3" {
+		t.Fatalf("metadata.ratio = %#v, payload=%#v", metadata["ratio"], got)
+	}
+	if got["duration"] != float64(5) {
+		t.Fatalf("duration = %#v, want 5", got["duration"])
+	}
+}
+
+func TestCorrectedSeedanceRecordKeepsCatalogRatioAndDuration(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"count", "duration", "ratio", "reference_images"},
+			"map":     map[string]interface{}{"count": "n", "ratio": "aspect_ratio"},
+		},
+	}
+	for _, duration := range []interface{}{float64(4), float64(5), float64(10), float64(15)} {
+		got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", rule, nil, map[string]interface{}{
+			"prompt":   "city",
+			"ratio":    "9:16",
+			"duration": duration,
+		})
+		if got["aspect_ratio"] != "9:16" {
+			t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
+		}
+		if got["duration"] != duration {
+			t.Fatalf("duration = %#v, want %#v", got["duration"], duration)
+		}
+	}
+}
+
 func TestSanitizeUpstreamPayloadUsesImagesForVeo(t *testing.T) {
 	payload := map[string]interface{}{
 		"model":            "veo_3_1-fast-fl",
@@ -944,5 +1013,32 @@ func TestBuildAliyunHappyHorseVideoEditPayload(t *testing.T) {
 	parameters := got["parameters"].(map[string]interface{})
 	if parameters["audio_setting"] != "origin" {
 		t.Fatalf("audio_setting missing: %#v", parameters)
+	}
+}
+
+func TestIssue64SelectedRatioAndDurationStayBesideReferenceImages(t *testing.T) {
+	refs := []interface{}{
+		"https://example.com/1.png",
+		"https://example.com/2.png",
+		"https://example.com/3.png",
+		"https://example.com/4.png",
+		"https://example.com/5.png",
+	}
+	got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "ratio", "reference_images"},
+			"map":     map[string]interface{}{"ratio": "aspect_ratio"},
+		},
+	}, nil, map[string]interface{}{
+		"prompt":           "city",
+		"ratio":            "3:4",
+		"duration":         float64(10),
+		"reference_images": refs,
+	})
+	if got["aspect_ratio"] != "3:4" {
+		t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
+	}
+	if got["duration"] != float64(10) {
+		t.Fatalf("duration = %#v, want 10", got["duration"])
 	}
 }

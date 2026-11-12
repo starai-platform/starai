@@ -8,6 +8,8 @@ import {
   isTopPlacementField,
   schemaCountConfig,
   schemaFieldEntries,
+  videoDurationScale,
+  videoOptionSchema,
   type SchemaFieldMeta,
   type VideoRuntimeConfig,
 } from "@starai/shared-types";
@@ -182,7 +184,45 @@ function renderFieldControl(
   videoConfig?: VideoRuntimeConfig,
   countUnit?: string
 ) {
-  const widget = prop["x-widget"] || prop.widget || (prop.enum?.length ? "option_menu" : "select");
+  const explicitWidget = prop["x-widget"] || prop.widget;
+  const durationScale = key === "duration" ? videoDurationScale(prop) : null;
+  if (durationScale && explicitWidget !== "select" && explicitWidget !== "textarea" && explicitWidget !== "option_menu") {
+    const raw = value ?? prop.default ?? durationScale.min;
+    const numeric = typeof raw === "number" ? raw : Number(raw);
+    const current = Number.isFinite(numeric) && numeric >= durationScale.min && numeric <= durationScale.max ? numeric : durationScale.min;
+    return (
+      <MediaOptionMenu
+        icon={iconFor(prop["x-icon"])}
+        activeLabel={`${current}s`}
+        title={fieldTitle(t, ts, key, prop)}
+        subtitle={fieldDesc(t, ts, key, prop)}
+        tone={prop["x-highlight"] ? "yellow" : "white"}
+        compactOnMobile
+      >
+        {() => (
+          <div className="px-1 py-1">
+            <input
+              type="range"
+              min={durationScale.min}
+              max={durationScale.max}
+              step={durationScale.step}
+              value={current}
+              aria-label={fieldTitle(t, ts, key, prop)}
+              onChange={(event) => onChange(key, Number(event.target.value))}
+              className="w-full accent-gray-900 dark:accent-gray-100"
+            />
+            <div className="mt-2 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+              <span>{durationScale.min}s</span>
+              <span>{current}s</span>
+              <span>{durationScale.max}s</span>
+            </div>
+          </div>
+        )}
+      </MediaOptionMenu>
+    );
+  }
+
+  const widget = explicitWidget || (prop.enum?.length ? "option_menu" : "select");
   if (widget === "select" || widget === "textarea") return <SchemaForm schema={{ properties: { [key]: prop } }} values={{ [key]: value ?? prop.default ?? "" }} onChange={(next) => onChange(key, next[key])} />;
 
   if ((key === "count" || key === "n") && widget === "option_menu") {
@@ -335,7 +375,7 @@ export function VideoOptionToolbar({
 }) {
   const { t, ts } = useI18n();
   const set = (key: string, val: unknown) => onChange({ ...values, [key]: val });
-  const entries = schemaFieldEntries(schema).filter(([, prop]) => !isTopPlacementField(prop));
+  const entries = schemaFieldEntries(videoOptionSchema(schema)).filter(([, prop]) => !isTopPlacementField(prop));
   if (entries.length === 0) return null;
   const settingsEntries = entries.filter(([, prop]) => prop["x-group"] === "settings");
   return (
@@ -362,7 +402,7 @@ export function VideoTopControls({
 }) {
   const { t, ts } = useI18n();
   const set = (key: string, val: unknown) => onChange({ ...values, [key]: val });
-  const entries = schemaFieldEntries(schema).filter(([, prop]) => isTopPlacementField(prop));
+  const entries = schemaFieldEntries(videoOptionSchema(schema)).filter(([, prop]) => isTopPlacementField(prop));
   if (entries.length === 0) return null;
   return <>{entries.map(([key, prop]) => <span key={key}>{renderFieldControl(key, prop, values[key], set, t, ts, videoConfig, countUnit)}</span>)}</>;
 }

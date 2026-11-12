@@ -160,6 +160,47 @@ export function parseVideoRuntime(runtimeRule?: Record<string, unknown>): VideoR
   };
 }
 
+const FRAME_ONLY_PROFILES = new Set(["none", "first_frame", "veo_frame_pair", "aliyun_happyhorse_text", "aliyun_happyhorse_first_frame"]);
+const MODE_GATED_REFERENCE_PROFILES = new Set(["seedance_2", "minimax_h3", "gateway_reference", "aliyun_multimodal"]);
+
+/** A model accepts reference images when its profile has an image entry. A stored max of 1 or 4 is not a refusal. */
+export function acceptsVideoReferenceImages(config: Pick<VideoRuntimeConfig, "upload_profile" | "max_reference_images">, mode?: string): boolean {
+  const profile = config.upload_profile || "single_ref";
+  if (FRAME_ONLY_PROFILES.has(profile)) return false;
+  if (mode === "text" || mode === "draft_task" || mode === "first_frame" || mode === "last_frame" || mode === "first_last") return false;
+  if ((config.max_reference_images ?? 1) <= 0 && !["veo_reference", "omni_reference", "aliyun_happyhorse_reference", "aliyun_happyhorse_edit"].includes(profile)) return false;
+  if (MODE_GATED_REFERENCE_PROFILES.has(profile) || profile.startsWith("aliyun_happyhorse_")) {
+    return mode === undefined || mode === "reference" || mode.split("_").includes("image");
+  }
+  return true;
+}
+
+export const REFERENCE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+const REFERENCE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"]);
+
+export function referenceImageRejection(file: { type?: string; size?: number }): "type" | "size" | null {
+  if (file.type && !REFERENCE_IMAGE_TYPES.has(file.type)) return "type";
+  if ((file.size ?? 0) > REFERENCE_IMAGE_MAX_BYTES) return "size";
+  return null;
+}
+
+export type ReferenceUploadStatus = "pending" | "success" | "failed";
+
+export interface ReferenceUploadRecord {
+  id: string;
+  name: string;
+  status: ReferenceUploadStatus;
+  reason?: string;
+}
+
+export function openReferenceUpload(id: string, name: string): ReferenceUploadRecord {
+  return { id, name, status: "pending" };
+}
+
+export function finishReferenceUpload(record: ReferenceUploadRecord, result: { ok: true } | { ok: false; reason: string }): ReferenceUploadRecord {
+  return result.ok ? { ...record, status: "success", reason: undefined } : { ...record, status: "failed", reason: result.reason };
+}
+
 export function videoReferenceCapacity(config: VideoRuntimeConfig, media: VideoMediaState, mode?: string) {
   const active = (kind: string) => (kind === "image" || !["single_ref", "multi_ref"].includes(String(config.upload_profile)))
     && (mode === undefined || mode === "reference" || mode.split("_").includes(kind));
@@ -172,7 +213,7 @@ export function videoReferenceCapacity(config: VideoRuntimeConfig, media: VideoM
   const remaining = config.max_reference_total === undefined ? Infinity : Math.max(0, config.max_reference_total - total);
   return {
     total, limit: config.max_reference_total, remaining,
-    reference_images: Math.min(config.reference_images?.max ?? config.max_reference_images ?? 1, images + remaining),
+    reference_images: acceptsVideoReferenceImages(config, mode) ? images + remaining : 0,
     reference_videos: Math.min(config.reference_videos?.max ?? 3, videos + remaining),
     reference_audios: Math.min(config.reference_audios?.max ?? 3, audios + remaining),
   };
@@ -195,6 +236,71 @@ export function schemaFieldEntries(schema: unknown): [string, SchemaFieldMeta][]
   return Object.entries(props)
     .map(([k, v]) => [k, v as SchemaFieldMeta] as [string, SchemaFieldMeta])
     .sort((a, b) => (a[1]["x-order"] ?? 99) - (b[1]["x-order"] ?? 99));
+}
+
+const VIDEO_CHOICE_FIELDS = ["ratio", "duration", "resolution", "orientation"] as const;
+
+export type VideoDurationScale = { min: number; max: number; step: number };
+
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+/** A duration window accepts every step from minimum through maximum. */
+export function videoDurationScale(prop: unknown): VideoDurationScale | null {
+  const record = asRecord(prop);
+  const min = finiteNumber(record.minimum);
+  const max = finiteNumber(record.maximum);
+  if (min === null || max === null || max < min) return null;
+  const declared = finiteNumber(record.multipleOf);
+  const step = declared !== null && declared > 0 ? declared : 1;
+  return { min, max, step };
+}
+
+export function videoDurationAllowed(prop: unknown, value: unknown): boolean {
+  const scale = videoDurationScale(prop);
+  if (!scale) return false;
+  const numeric = finiteNumber(value);
+  if (numeric === null || numeric < scale.min || numeric > scale.max) return false;
+  const steps = (numeric - scale.min) / scale.step;
+  return Math.abs(steps - Math.round(steps)) < 1e-8;
+}
+
+/** Hide choice fields the schema does not offer. A single duration is not a menu. A min/max window stays. */
+export function videoOptionSchema(schema: unknown): unknown {
+  const source = asRecord(schema);
+  const properties = { ...asRecord(source.properties) };
+  for (const key of VIDEO_CHOICE_FIELDS) {
+    if (!(key in properties)) continue;
+    const prop = asRecord(properties[key]);
+    if (key === "duration" && videoDurationScale(prop)) continue;
+    const options = Array.isArray(prop.enum) ? prop.enum as unknown[] : [];
+    if (key === "duration" ? options.length < 2 : options.length === 0) delete properties[key];
+  }
+  return { ...source, properties };
+}
+
+export function videoSelectionError(schema: unknown, params: Record<string, unknown>): "ratio" | "duration" | "resolution" | "orientation" | null {
+  const properties = asRecord(asRecord(videoOptionSchema(schema)).properties);
+  for (const key of VIDEO_CHOICE_FIELDS) {
+    if (!(key in properties)) continue;
+    const prop = asRecord(properties[key]);
+    if (key === "duration" && videoDurationScale(prop)) {
+      const value = params[key] ?? prop.default;
+      if (!videoDurationAllowed(prop, value)) return "duration";
+      continue;
+    }
+    const options = prop.enum as unknown[] | undefined;
+    if (!options?.length) continue;
+    const value = params[key] ?? prop.default;
+    if (!options.some((option) => String(option) === String(value))) return key;
+  }
+  return null;
 }
 
 export function isTopPlacementField(prop: Pick<SchemaFieldMeta, "x-placement">) {

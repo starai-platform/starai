@@ -64,9 +64,18 @@ func (c *Client) Upload(ctx context.Context, objectName, contentType string, r i
 		CacheControl:       "public, max-age=86400, stale-while-revalidate=604800",
 	})
 	if err != nil {
+		return "", errStorageWrite
+	}
+	public, err := ComposePublicURL(c.publicURL, c.bucket, objectName)
+	if err != nil {
+		_ = c.Delete(ctx, objectName)
 		return "", err
 	}
-	return fmt.Sprintf("%s/%s/%s", c.publicURL, c.bucket, objectName), nil
+	if err := ProbePublicObject(ctx, public); err != nil {
+		_ = c.Delete(ctx, objectName)
+		return "", err
+	}
+	return public, nil
 }
 
 // ReadAll reads an object from storage, bounded by maxBytes.

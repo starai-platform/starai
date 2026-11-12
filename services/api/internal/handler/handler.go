@@ -4952,7 +4952,7 @@ func (h *Handler) openAPIImageEditBody(c *gin.Context) (map[string]interface{}, 
 		uploadedURL, uploadErr := h.storage.Upload(c.Request.Context(), objectName, contentType, input, file.Size)
 		_ = input.Close()
 		if uploadErr != nil {
-			openAPIError(c, http.StatusInternalServerError, "upload_error", "参考图上传失败")
+			openAPIError(c, http.StatusInternalServerError, "upload_error", "参考图上传失败："+storage.UploadFailureMessage(uploadErr))
 			return nil, false
 		}
 		urls = append(urls, uploadedURL)
@@ -7057,7 +7057,7 @@ func (h *Handler) Upload(c *gin.Context) {
 	objectName := fmt.Sprintf("uploads/%d/%d%s", c.GetInt64("user_id"), time.Now().UnixNano(), ext)
 	url, err := h.storage.Upload(c.Request.Context(), objectName, contentType, f, fileHeader.Size)
 	if err != nil {
-		util.InternalError(c, "上传失败")
+		util.InternalError(c, storage.UploadFailureMessage(err))
 		return
 	}
 	util.OK(c, map[string]interface{}{"url": url})
@@ -7197,7 +7197,7 @@ func (h *Handler) AdminImportImage(c *gin.Context) {
 	objectName := fmt.Sprintf("uploads/admin/imported-icons/%d-%s%s", time.Now().UnixNano(), slug, ext)
 	storedURL, err := h.storage.Upload(c.Request.Context(), objectName, contentType, bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		util.InternalError(c, "上传失败")
+		util.InternalError(c, storage.UploadFailureMessage(err))
 		return
 	}
 	util.OK(c, map[string]interface{}{"url": storedURL})
@@ -7485,7 +7485,7 @@ func (h *Handler) UploadAsset(c *gin.Context) {
 	objectName := fmt.Sprintf("assets/%d/%s/%s", c.GetInt64("user_id"), publicID, fileHeader.Filename)
 	url, err := h.storage.Upload(c.Request.Context(), objectName, contentType, f, fileHeader.Size)
 	if err != nil {
-		util.InternalError(c, "上传失败")
+		util.InternalError(c, storage.UploadFailureMessage(err))
 		return
 	}
 	if err := h.assets.Create(c.Request.Context(), c.GetInt64("user_id"), publicID, h.cfg.MinioBucket, objectName, namePtr, descPtr, kind, assetType, mimePtr, fileHeader.Size, []string{}); err != nil {

@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import { ArrowRight, Film, Music2, Plus, UserRound, X } from "lucide-react";
-import type { VideoMediaItem, VideoMediaState, VideoRuntimeConfig, VideoPromptReference } from "@starai/shared-types";
-import { videoReferenceCapacity, videoReferenceToken } from "@starai/shared-types";
+import type { ReferenceUploadRecord, VideoMediaItem, VideoMediaState, VideoRuntimeConfig, VideoPromptReference } from "@starai/shared-types";
+import { acceptsVideoReferenceImages, finishReferenceUpload, openReferenceUpload, referenceImageRejection, videoReferenceCapacity, videoReferenceToken } from "@starai/shared-types";
 import { uploadAsset } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
 import { SeedancePortraitDialog } from "./SeedancePortraitDialog";
@@ -166,30 +166,69 @@ function FilledFileCard({
   );
 }
 
+type LocalReferenceUpload = ReferenceUploadRecord & { file?: File };
+
+function ReferenceUploadCard({
+  record,
+  onRetry,
+  onDismiss,
+}: {
+  record: LocalReferenceUpload;
+  onRetry?: (id: string) => void;
+  onDismiss?: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="relative flex h-14 w-16 shrink-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-xl border border-gray-200 bg-white px-1 text-center dark:border-white/10 dark:bg-white/5" title={record.reason || record.name}>
+      <span className="w-full truncate text-[10px] text-gray-500 dark:text-gray-300">{record.name}</span>
+      <span className={`w-full truncate text-[10px] ${record.status === "failed" ? "text-red-500" : "text-gray-400"}`}>
+        {record.status === "pending" ? t("common.uploading") : record.reason || t("asset.uploadFailed")}
+      </span>
+      {record.status === "failed" && onRetry && (
+        <button type="button" className="text-[10px] text-primary" onClick={() => onRetry(record.id)}>{t("common.retry")}</button>
+      )}
+      {onDismiss && (
+        <button type="button" className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-white" title={t("common.remove")} onClick={() => onDismiss(record.id)}>
+          <X size={10} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 function ReferenceImageStack({
   images,
   references,
   max,
   uploading,
+  uploads = [],
   onUpload,
   onRemove,
+  onRetry,
+  onDismiss,
   compact,
 }: {
   images: VideoMediaItem[];
   references?: VideoPromptReference[];
   max: number;
   uploading?: boolean;
+  uploads?: LocalReferenceUpload[];
   onUpload: (files: FileList | null) => void;
   onRemove: (index: number) => void;
+  onRetry?: (id: string) => void;
+  onDismiss?: (id: string) => void;
   compact?: boolean;
 }) {
   const { t, locale } = useI18n();
-  const canAdd = images.length < max;
+  const unlimited = !Number.isFinite(max);
+  const canAdd = unlimited || images.length < max;
+  const busy = uploading || uploads.some((item) => item.status === "pending");
+  const cards = uploads.filter((item) => item.status !== "success");
 
-  if (images.length === 0) {
-    if (max <= 0) return null;
+  if (images.length === 0 && cards.length === 0) {
+    if (!unlimited && max <= 0) return null;
     return (
-      <EmptyUploadBox label={`${t("video.referenceImage")} 0/${max}`} uploading={uploading} tilt={!compact} compact={compact} multiple={max > 1} onUpload={onUpload} />
+      <EmptyUploadBox label={unlimited ? t("video.referenceImage") : `${t("video.referenceImage")} 0/${max}`} uploading={busy} tilt={!compact} compact={compact} multiple={unlimited || max > 1} onUpload={onUpload} />
     );
   }
 
@@ -200,7 +239,8 @@ function ReferenceImageStack({
         const reference = matches?.[images.slice(0, i).filter(item => item.url === img.url).length] || matches?.[0];
         return <FilledImageCard key={`${img.url}-${i}`} image={img} badge={reference ? videoReferenceToken(reference, locale).slice(1) : undefined} compact={compact} onRemove={() => onRemove(i)} />;
       })}
-      {canAdd && <AddMoreButton uploading={uploading} multiple onUpload={onUpload} />}
+      {cards.map((record) => <ReferenceUploadCard key={record.id} record={record} onRetry={onRetry} onDismiss={onDismiss} />)}
+      {canAdd && <AddMoreButton uploading={busy} multiple onUpload={onUpload} />}
     </div>
   );
 }
@@ -259,6 +299,8 @@ export function VideoUploadArea({
   };
   const [uploading, setUploading] = useState(false);
   const [portraitLibraryOpen, setPortraitLibraryOpen] = useState(false);
+  const [referenceUploads, setReferenceUploads] = useState<LocalReferenceUpload[]>([]);
+  const imageUploads = Array.isArray(referenceUploads) ? referenceUploads : [];
   const profile = config.upload_profile || "single_ref";
   const referenceBudget = videoReferenceCapacity(config, media, mode);
   const budgetNotice = !showBudgetNotice || referenceBudget.limit === undefined || ["image", "video", "audio"].includes(mode || "") ? null : (
@@ -318,53 +360,98 @@ export function VideoUploadArea({
     }
   };
 
-  const uploadMany = async (files: FileList | null, max: number) => {
-    if (!files?.length) return;
+  const imageMax = referenceBudget.reference_images;
+  const rejectionReason = (kind: "type" | "size") => kind === "size" ? t("asset.supportedFileDesc") : t("asset.currentReferenceImageOnly");
+  const replaceUpload = (records: LocalReferenceUpload[], next: LocalReferenceUpload) => records.map((item) => item.id === next.id ? next : item);
+
+  const commitReferenceFile = async (records: LocalReferenceUpload[], record: LocalReferenceUpload, images: VideoMediaItem[]) => {
+    const file = record.file;
+    if (!file) return { records, images };
+    const rejection = referenceImageRejection(file);
+    if (rejection) {
+      const failed = { ...finishReferenceUpload(record, { ok: false, reason: rejectionReason(rejection) }), file };
+      const nextRecords = replaceUpload(records, failed);
+      setReferenceUploads(nextRecords);
+      return { records: nextRecords, images };
+    }
+    try {
+      const asset = await uploadAsset(file, { name: file.name, kind: "image", asset_type: "prop" });
+      const item = { url: asset.url, name: asset.name || file.name, public_id: asset.public_id };
+      const nextImages = [...images, item];
+      onChange({ ...media, reference_images: nextImages });
+      const nextRecords = records.filter((entry) => entry.id !== record.id);
+      setReferenceUploads(nextRecords);
+      return { records: nextRecords, images: nextImages };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : t("asset.uploadFailed");
+      const failed = { ...finishReferenceUpload(record, { ok: false, reason }), file };
+      const nextRecords = replaceUpload(records, failed);
+      setReferenceUploads(nextRecords);
+      return { records: nextRecords, images };
+    }
+  };
+
+  const uploadMany = async (files: FileList | File[] | null, max: number) => {
+    const list = files ? Array.from(files as ArrayLike<File>) : [];
+    if (!list.length || !acceptsVideoReferenceImages(config, mode)) return;
     const room = Math.min(max - media.reference_images.length, referenceBudget.remaining);
-    if (exceedsBudget(files.length, room)) return;
+    if (exceedsBudget(list.length, room)) return;
     if (room <= 0) {
       alert(t("video.maxReferenceImages", { max }));
       return;
     }
-    setUploading(true);
-    try {
-      const next: VideoMediaItem[] = [];
-      for (const f of Array.from(files).slice(0, room)) {
-        const asset = await uploadAsset(f, { name: f.name, kind: "image", asset_type: "prop" });
-        next.push({ url: asset.url, name: asset.name || f.name, public_id: asset.public_id });
-      }
-      onChange({ ...media, reference_images: [...media.reference_images, ...next] });
-    } catch (err) {
-      alert(err instanceof Error ? err.message : t("asset.uploadFailed"));
-    } finally {
-      setUploading(false);
+    const opened = list.slice(0, Number.isFinite(room) ? room : list.length).map((file, index) => ({
+      ...openReferenceUpload(`${file.name}-${file.size}-${file.lastModified}-${index}-${Date.now()}`, file.name),
+      file,
+    }));
+    let records = [...imageUploads, ...opened];
+    setReferenceUploads(records);
+    let images = media.reference_images;
+    for (const record of opened) {
+      const settled = await commitReferenceFile(records, record, images);
+      records = settled.records;
+      images = settled.images;
     }
   };
 
-  const refMax = () => {
-    if (profile === "frame_pair") return config.reference_images?.max ?? 4;
-    return config.max_reference_images ?? 1;
+  const retryReferenceUpload = (id: string) => {
+    const record = imageUploads.find((item) => item.id === id);
+    if (!record?.file) return;
+    const pending = { ...record, status: "pending" as const, reason: undefined };
+    const records = replaceUpload(imageUploads, pending);
+    setReferenceUploads(records);
+    void commitReferenceFile(records, pending, media.reference_images);
+  };
+
+  const dismissReferenceUpload = (id: string) => {
+    setReferenceUploads(imageUploads.filter((item) => item.id !== id));
   };
 
   const removeRef = (index: number) => {
     onChange({ ...media, reference_images: media.reference_images.filter((_, idx) => idx !== index) });
   };
 
-  if (profile === "veo_reference" || profile === "omni_reference") {
-    const activeMode = mode || "text";
-    if (activeMode === "text") return null;
-    const profileLimit = profile === "omni_reference" ? 7 : 3;
-    const max = Math.min(profileLimit, config.reference_images?.max ?? config.max_reference_images ?? profileLimit);
+  const renderImageStack = (compact?: boolean) => {
+    if (!acceptsVideoReferenceImages(config, mode) && media.reference_images.length === 0 && imageUploads.length === 0) return null;
     return (
       <ReferenceImageStack references={references}
         images={media.reference_images}
-        max={max}
+        max={imageMax}
+        uploads={imageUploads}
         uploading={uploading}
-        onUpload={(files) => uploadMany(files, max)}
+        onUpload={(files) => uploadMany(files, imageMax)}
         onRemove={removeRef}
-        compact
+        onRetry={retryReferenceUpload}
+        onDismiss={dismissReferenceUpload}
+        compact={compact}
       />
     );
+  };
+
+  if (profile === "veo_reference" || profile === "omni_reference") {
+    const activeMode = mode || "text";
+    if (activeMode === "text" || !acceptsVideoReferenceImages(config, activeMode)) return null;
+    return renderImageStack(true);
   }
 
   if (mode === "text" && ["multi_ref", "single_ref", "none"].includes(profile)) return null;
@@ -400,16 +487,7 @@ export function VideoUploadArea({
       );
     }
     if (profile === "aliyun_happyhorse_reference") {
-      return (
-        <ReferenceImageStack references={references}
-          images={media.reference_images}
-          max={referenceBudget.reference_images}
-          uploading={uploading}
-          onUpload={(files) => uploadMany(files, referenceBudget.reference_images)}
-          onRemove={removeRef}
-          compact
-        />
-      );
+      return renderImageStack(true);
     }
     const uses = (kind: string) => activeMode === "reference" || activeMode.split("_").includes(kind);
     const showImages = uses("image") && (referenceBudget.reference_images > 0 || media.reference_images.length > 0);
@@ -418,14 +496,7 @@ export function VideoUploadArea({
     return (
       <div className="flex min-h-14 w-fit max-w-full flex-wrap items-center gap-1.5">
         {budgetNotice}
-        {showImages && <ReferenceImageStack references={references}
-          images={media.reference_images}
-          max={referenceBudget.reference_images}
-          uploading={uploading}
-          onUpload={(files) => uploadMany(files, referenceBudget.reference_images)}
-          onRemove={removeRef}
-          compact
-        />}
+        {showImages && renderImageStack(true)}
         {showImages && showVideos && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
         {showVideos && <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1.5">
           {media.reference_videos.map((item, index) => (
@@ -537,16 +608,7 @@ export function VideoUploadArea({
           </div>
         )}
         {showPortrait && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
-        {showImages && (
-          <ReferenceImageStack references={references}
-            images={media.reference_images}
-            max={referenceBudget.reference_images}
-            uploading={uploading}
-            onUpload={(files) => uploadMany(files, referenceBudget.reference_images)}
-            onRemove={removeRef}
-            compact
-          />
-        )}
+        {showImages && renderImageStack(true)}
         {showImages && (showVideos || showAudios) && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
         {showVideos && (
           <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1.5">
@@ -645,7 +707,6 @@ export function VideoUploadArea({
   if (profile === "frame_pair") {
     const firstLabel = t("video.firstFrame");
     const lastLabel = t("video.lastFrame");
-    const max = refMax();
     return (
       <div className="scroll-x-only flex flex-nowrap items-center gap-2 w-full h-16">
         <FrameSlot
@@ -665,48 +726,13 @@ export function VideoUploadArea({
           onUpload={(files) => uploadOne(files, (item) => onChange({ ...media, last_frame: item }))}
           onRemove={() => onChange({ ...media, last_frame: null })}
         />
-        {max > 0 && (
-          <ReferenceImageStack references={references}
-            images={media.reference_images}
-            max={max}
-            uploading={uploading}
-            onUpload={(files) => uploadMany(files, max)}
-            onRemove={removeRef}
-          />
-        )}
+        {renderImageStack()}
       </div>
     );
   }
 
-  if (profile === "multi_ref") {
-    const max = config.max_reference_images ?? 9;
-    return (
-      <ReferenceImageStack references={references}
-        images={media.reference_images}
-        max={max}
-        uploading={uploading}
-        onUpload={(files) => uploadMany(files, max)}
-        onRemove={removeRef}
-      />
-    );
-  }
+  if (profile === "multi_ref") return renderImageStack();
 
-  const max = config.max_reference_images ?? 1;
-  if (max <= 0) return null;
-
-  return (
-    <ReferenceImageStack references={references}
-      images={media.reference_images}
-      max={max}
-      uploading={uploading}
-      onUpload={(files) => {
-        if (max === 1 && media.reference_images.length === 0) {
-          uploadOne(files, (item) => onChange({ ...media, reference_images: [item] }));
-        } else {
-          uploadMany(files, max);
-        }
-      }}
-      onRemove={removeRef}
-    />
-  );
+  if (!acceptsVideoReferenceImages(config, mode)) return null;
+  return renderImageStack();
 }

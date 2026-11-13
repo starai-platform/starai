@@ -340,7 +340,7 @@ func TestCorrectedSeedanceRecordKeepsCatalogRatioAndDuration(t *testing.T) {
 	rule := map[string]interface{}{
 		"upstream": map[string]interface{}{
 			"include": []interface{}{"count", "duration", "ratio", "reference_images"},
-			"map":     map[string]interface{}{"count": "n", "ratio": "aspect_ratio"},
+			"map":     map[string]interface{}{"count": "n", "ratio": "aspect_ratio", "duration": "seconds"},
 		},
 	}
 	for _, duration := range []interface{}{float64(4), float64(5), float64(10), float64(15)} {
@@ -352,8 +352,8 @@ func TestCorrectedSeedanceRecordKeepsCatalogRatioAndDuration(t *testing.T) {
 		if got["aspect_ratio"] != "9:16" {
 			t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
 		}
-		if got["duration"] != duration {
-			t.Fatalf("duration = %#v, want %#v", got["duration"], duration)
+		if got["seconds"] != duration || got["duration"] != nil {
+			t.Fatalf("seconds = %#v, duration = %#v, want %#v", got["seconds"], got["duration"], duration)
 		}
 	}
 }
@@ -389,6 +389,7 @@ func TestSeedanceResolutionAndAudioReachMetadata(t *testing.T) {
 		"upstream": map[string]interface{}{
 			"include": []interface{}{"duration", "ratio", "resolution", "generate_audio"},
 			"map": map[string]interface{}{
+				"duration":       "seconds",
 				"ratio":          "aspect_ratio",
 				"resolution":     "metadata.resolution",
 				"generate_audio": "metadata.generate_audio",
@@ -406,7 +407,7 @@ func TestSeedanceResolutionAndAudioReachMetadata(t *testing.T) {
 	if metadata["resolution"] != "720p" || metadata["generate_audio"] != false {
 		t.Fatalf("metadata = %#v", got["metadata"])
 	}
-	if got["aspect_ratio"] != "9:16" || got["duration"] != float64(12) {
+	if got["aspect_ratio"] != "9:16" || got["seconds"] != float64(12) || got["duration"] != nil {
 		t.Fatalf("payload = %#v", got)
 	}
 }
@@ -1080,7 +1081,7 @@ func TestIssue64SelectedRatioAndDurationStayBesideReferenceImages(t *testing.T) 
 	got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", map[string]interface{}{
 		"upstream": map[string]interface{}{
 			"include": []interface{}{"duration", "ratio", "reference_images"},
-			"map":     map[string]interface{}{"ratio": "aspect_ratio"},
+			"map":     map[string]interface{}{"ratio": "aspect_ratio", "duration": "seconds"},
 		},
 	}, nil, map[string]interface{}{
 		"prompt":           "city",
@@ -1091,7 +1092,8 @@ func TestIssue64SelectedRatioAndDurationStayBesideReferenceImages(t *testing.T) 
 	if got["aspect_ratio"] != "3:4" {
 		t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
 	}
-	if got["duration"] != float64(10) {
-		t.Fatalf("duration = %#v, want 10", got["duration"])
+	got = SanitizeUpstreamPayload(got, "/v1/video/generations")
+	if got["seconds"] != float64(10) || got["duration"] != nil {
+		t.Fatalf("seconds = %#v, duration = %#v, payload=%#v", got["seconds"], got["duration"], got)
 	}
 }

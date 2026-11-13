@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,24 +90,69 @@ func (s *PresetService) UpsertChannelPreset(ctx context.Context, in UpsertChanne
 	if len(answerCodes) == 0 {
 		answerCodes = in.ModelCodes
 	}
+	allowed, err := s.enabledChatModelCodes(ctx)
+	if err != nil {
+		return err
+	}
+	answerCodes = filterPresetModelCodes(answerCodes, allowed)
+	summaryCodes := filterPresetModelCodes(in.SummaryModelCodes, allowed)
 	if len(answerCodes) < 2 {
 		return errors.New("问答模型至少选择 2 个")
 	}
-	if len(in.SummaryModelCodes) < 1 {
+	if len(summaryCodes) < 1 {
 		return errors.New("总结模型至少选择 1 个")
 	}
-	codes, _ := json.Marshal(map[string][]string{"answer": answerCodes, "summary": in.SummaryModelCodes})
+	codes, _ := json.Marshal(map[string][]string{"answer": answerCodes, "summary": summaryCodes})
 	var desc *string
 	if in.Description != "" {
 		desc = &in.Description
 	}
-	_, err := s.db.Exec(ctx, `
+	_, err = s.db.Exec(ctx, `
 		INSERT INTO model_channel_presets (key, name, description, strategy, is_fallback_enabled, model_codes, is_enabled, sort_order, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())
 		ON CONFLICT (key) DO UPDATE SET
 			name=$2, description=$3, strategy=$4, is_fallback_enabled=$5, model_codes=$6, is_enabled=$7, sort_order=$8, updated_at=now()`,
 		in.Key, in.Name, desc, in.Strategy, in.IsFallbackEnabled, codes, in.IsEnabled, in.SortOrder)
 	return err
+}
+
+func (s *PresetService) enabledChatModelCodes(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT code FROM models
+		WHERE is_enabled=true AND category='chat' AND code <> 'multi_collab_chat'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	allowed := map[string]struct{}{}
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return nil, err
+		}
+		allowed[code] = struct{}{}
+	}
+	return allowed, rows.Err()
+}
+
+func filterPresetModelCodes(codes []string, allowed map[string]struct{}) []string {
+	out := make([]string, 0, len(codes))
+	seen := map[string]struct{}{}
+	for _, code := range codes {
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		if _, ok := allowed[code]; !ok {
+			continue
+		}
+		if _, ok := seen[code]; ok {
+			continue
+		}
+		seen[code] = struct{}{}
+		out = append(out, code)
+	}
+	return out
 }
 
 func parseChannelPresetCodes(raw []byte) (answer []string, summary []string) {

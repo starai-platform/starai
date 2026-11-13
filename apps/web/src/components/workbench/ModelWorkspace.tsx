@@ -2093,11 +2093,13 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         </div>
       </div>
 
-      {/* Scrollable main */}
-      <div className={`flex-1 px-3 sm:px-5 w-full ${hasConversation ? "overflow-y-auto pb-5 sm:pb-6" : "overflow-y-auto max-lg:overflow-y-auto pb-2 sm:pb-3"} min-h-0`}>
+      <div className="relative flex min-h-0 flex-1">
         {historyOpen && (
-          <div data-starai-history className="mx-auto mb-3 w-full max-w-[980px]">
-            <div className="soft-card max-h-[60vh] overflow-y-auto p-2">
+          <aside
+            data-starai-history
+            className="absolute inset-y-0 left-0 z-20 flex w-[min(320px,88vw)] flex-col overflow-hidden p-3 lg:w-[clamp(0px,calc((100%-980px)/2-12px),320px)]"
+          >
+            <div className="soft-card min-h-0 flex-1 overflow-y-auto p-2">
               {historyItems.length === 0 ? (
                 <div className="py-6 text-center text-xs text-gray-400">{ts(UI_TEXT.historyEmpty)}</div>
               ) : (
@@ -2113,16 +2115,19 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                         {item.title || item.id}
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
-                        <span>{new Date(item.updated_at).toLocaleString()}</span>
-                        {item.status && <span>{ts(statusLabel(item.status))}</span>}
+                        <span className="min-w-0 truncate">{new Date(item.updated_at).toLocaleString()}</span>
+                        {item.status && <span className="shrink-0 whitespace-nowrap">{ts(statusLabel(item.status))}</span>}
                       </div>
                     </button>
                   ))}
                 </div>
               )}
             </div>
-          </div>
+          </aside>
         )}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* Scrollable main */}
+      <div className={`flex-1 px-3 sm:px-5 w-full ${hasConversation ? "overflow-y-auto pb-5 sm:pb-6" : "overflow-y-auto max-lg:overflow-y-auto pb-2 sm:pb-3"} min-h-0`}>
         {messages.length === 0 && !taskOutput && !taskStatus ? (
           <div className="flex min-h-full flex-col">
             <div className="my-auto w-full py-3 max-lg:py-0">
@@ -2137,11 +2142,9 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   )}
                 </div>
                 <h1 className={clsx("text-base sm:text-xl font-bold text-gray-900 mb-1 sm:mb-1.5 dark:text-gray-100", (isImage || isVideo) && "tech-title")}>{modelName}</h1>
-                {!historyOpen && (
-                  <p className="text-gray-500 text-[12px] sm:text-[13px] max-w-md mx-auto leading-relaxed line-clamp-3 sm:line-clamp-none">
-                    {modelDescription}
-                  </p>
-                )}
+                <p className="text-gray-500 text-[12px] sm:text-[13px] max-w-md mx-auto leading-relaxed line-clamp-3 sm:line-clamp-none">
+                  {modelDescription}
+                </p>
                 {model.tags?.length > 0 && (
                   <div className="flex flex-wrap justify-center gap-1 sm:gap-1.5 mt-2 sm:mt-3">
                     {model.tags.slice(0, 6).map((tagText) => (
@@ -2967,6 +2970,8 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </div>
             </div>
           </div>
+        </div>
+      </div>
         </div>
       </div>
 

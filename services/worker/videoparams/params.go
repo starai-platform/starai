@@ -79,6 +79,10 @@ func BuildUpstreamVideoPayload(
 				upKey = mapped
 			}
 		}
+		// new-api 的视频请求把 seconds 定义成字符串，数字会在网关反序列化时被拒绝。
+		if key == "duration" && upKey == "seconds" {
+			val = fmt.Sprint(val)
+		}
 		if omitAutoValue(val) {
 			continue
 		}

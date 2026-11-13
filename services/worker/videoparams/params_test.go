@@ -352,8 +352,9 @@ func TestCorrectedSeedanceRecordKeepsCatalogRatioAndDuration(t *testing.T) {
 		if got["aspect_ratio"] != "9:16" {
 			t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
 		}
-		if got["seconds"] != duration || got["duration"] != nil {
-			t.Fatalf("seconds = %#v, duration = %#v, want %#v", got["seconds"], got["duration"], duration)
+		want := strconv.FormatFloat(duration.(float64), 'f', -1, 64)
+		if got["seconds"] != want || got["duration"] != nil {
+			t.Fatalf("seconds = %#v, duration = %#v, want %s", got["seconds"], got["duration"], want)
 		}
 	}
 }
@@ -407,7 +408,7 @@ func TestSeedanceResolutionAndAudioReachMetadata(t *testing.T) {
 	if metadata["resolution"] != "720p" || metadata["generate_audio"] != false {
 		t.Fatalf("metadata = %#v", got["metadata"])
 	}
-	if got["aspect_ratio"] != "9:16" || got["seconds"] != float64(12) || got["duration"] != nil {
+	if got["aspect_ratio"] != "9:16" || got["seconds"] != "12" || got["duration"] != nil {
 		t.Fatalf("payload = %#v", got)
 	}
 }
@@ -1093,7 +1094,7 @@ func TestIssue64SelectedRatioAndDurationStayBesideReferenceImages(t *testing.T) 
 		t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
 	}
 	got = SanitizeUpstreamPayload(got, "/v1/video/generations")
-	if got["seconds"] != float64(10) || got["duration"] != nil {
+	if got["seconds"] != "10" || got["duration"] != nil {
 		t.Fatalf("seconds = %#v, duration = %#v, payload=%#v", got["seconds"], got["duration"], got)
 	}
 }

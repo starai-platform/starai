@@ -9,10 +9,12 @@ export function AudioUploadButton({
   url,
   name,
   onChange,
+  onError,
 }: {
   url?: string;
   name?: string;
   onChange: (next: { url: string; name: string } | null) => void;
+  onError?: (message: string) => void;
 }) {
   const { ts } = useI18n();
   const [uploading, setUploading] = useState(false);
@@ -24,7 +26,9 @@ export function AudioUploadButton({
     try {
       onChange({ url: await uploadFile(f), name: f.name });
     } catch (err) {
-      alert(err instanceof Error ? err.message : ts("上传失败"));
+      const message = err instanceof Error ? err.message : ts("上传失败");
+      if (onError) onError(message);
+      else alert(message);
     } finally {
       setUploading(false);
     }

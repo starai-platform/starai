@@ -269,6 +269,7 @@ export function VideoUploadArea({
   references,
   media,
   onChange,
+  onError,
   mode,
   showBudgetNotice = true,
   portraitAssetId,
@@ -282,6 +283,7 @@ export function VideoUploadArea({
   references?: VideoPromptReference[];
   media: VideoMediaState;
   onChange: (next: VideoMediaState) => void;
+  onError?: (message: string) => void;
   mode?: string;
   showBudgetNotice?: boolean;
   portraitAssetId?: string;
@@ -308,9 +310,13 @@ export function VideoUploadArea({
       {t("video.materialBudget", { total: referenceBudget.total, limit: referenceBudget.limit, remaining: referenceBudget.remaining })}
     </span>
   );
+  const reportError = (message: string) => {
+    if (onError) onError(message);
+    else alert(message);
+  };
   const exceedsBudget = (count: number, room: number) => {
     if (referenceBudget.limit === undefined || count <= room) return false;
-    alert(t("video.materialRemaining", { remaining: Math.max(0, room) }));
+    reportError(t("video.materialRemaining", { remaining: Math.max(0, room) }));
     return true;
   };
 
@@ -322,7 +328,7 @@ export function VideoUploadArea({
       const asset = await uploadAsset(f, { name: f.name, kind: "image", asset_type: "prop" });
       apply({ url: asset.url, name: asset.name || f.name, public_id: asset.public_id });
     } catch (err) {
-      alert(err instanceof Error ? err.message : t("asset.uploadFailed"));
+      reportError(err instanceof Error ? err.message : t("asset.uploadFailed"));
     } finally {
       setUploading(false);
     }
@@ -354,7 +360,7 @@ export function VideoUploadArea({
       }
       apply([...current, ...next]);
     } catch (err) {
-      alert(err instanceof Error ? err.message : t("asset.uploadFailed"));
+      reportError(err instanceof Error ? err.message : t("asset.uploadFailed"));
     } finally {
       setUploading(false);
     }
@@ -397,7 +403,7 @@ export function VideoUploadArea({
     const room = Math.min(max - media.reference_images.length, referenceBudget.remaining);
     if (exceedsBudget(list.length, room)) return;
     if (room <= 0) {
-      alert(t("video.maxReferenceImages", { max }));
+      reportError(t("video.maxReferenceImages", { max }));
       return;
     }
     const opened = list.slice(0, Number.isFinite(room) ? room : list.length).map((file, index) => ({

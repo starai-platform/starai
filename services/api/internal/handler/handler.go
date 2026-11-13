@@ -2136,7 +2136,7 @@ func (h *Handler) chatMultiStream(c *gin.Context, userID int64, input service.Co
 		resp, err := h.runtime.ChatCompletionWithConfig(ctx, model.NewAPIEndpoint, runtime.ChatRequest{
 			Model:       model.NewAPIModel,
 			Messages:    input.Messages,
-			Temperature: temperature,
+			Temperature: service.ChatTemperature(model, temperature),
 		}, model.NewAPIExtraParams)
 		cancel()
 		if err != nil {
@@ -2261,7 +2261,7 @@ func (h *Handler) runSummaryModel(ctx context.Context, modelCode string, inputMe
 	resp, err := h.runtime.ChatCompletionWithConfig(reqCtx, model.NewAPIEndpoint, runtime.ChatRequest{
 		Model:       model.NewAPIModel,
 		Messages:    messages,
-		Temperature: runtime.Float64Ptr(0.3),
+		Temperature: service.ChatTemperature(model, runtime.Float64Ptr(0.3)),
 	}, model.NewAPIExtraParams)
 	if err != nil || resp == nil || len(resp.Choices) == 0 {
 		return "", 0, 0, 0, 0

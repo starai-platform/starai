@@ -802,6 +802,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const [estimateError, setEstimateError] = useState("");
   const [taskStatus, setTaskStatus] = useState("");
   const [taskError, setTaskError] = useState("");
+  const [composerError, setComposerError] = useState("");
   const [taskOutput, setTaskOutput] = useState<string | null>(null);
   const [taskImages, setTaskImages] = useState<string[]>([]);
   const [taskVideos, setTaskVideos] = useState<VideoResult[]>([]);
@@ -1717,9 +1718,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const handleUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     if (refImages.length >= maxRefImages) {
-      alert(t("workspace.maxReferenceImages", { max: maxRefImages }));
+      setComposerError(t("workspace.maxReferenceImages", { max: maxRefImages }));
       return;
     }
+    setComposerError("");
     setUploading(true);
     try {
       const next: RefImage[] = [];
@@ -1729,7 +1731,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       }
       setRefImages((prev) => [...prev, ...next].slice(0, maxRefImages));
     } catch (err) {
-      alert(err instanceof Error ? err.message : t("asset.uploadFailed"));
+      setComposerError(err instanceof Error ? err.message : t("asset.uploadFailed"));
     } finally {
       setUploading(false);
     }
@@ -1737,50 +1739,53 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   const handleMediaTask = async () => {
     const invalidMentions = videoMentionsEnabled ? invalidVideoReferences(prompt, promptReferences) : [];
+    const reject = (message: string) => {
+      setComposerError(message);
+    };
     if (invalidMentions.length) {
-      alert(t("video.mentionInvalid", { references: invalidMentions.join("、") }));
+      reject(t("video.mentionInvalid", { references: invalidMentions.join("、") }));
       return;
     }
     if (isVideo && videoConfig.prompt_required !== false && !prompt.trim()) {
-      alert(t("workspace.enterPrompt"));
+      reject(t("workspace.enterPrompt"));
       return;
     }
     if (isAudio && audioConfig.prompt_required !== false && !prompt.trim()) {
-      alert(t("workspace.enterText"));
+      reject(t("workspace.enterText"));
       return;
     }
     if (isAudio && Array.isArray(workbenchInputSchema.required)) {
       const properties = schemaProperties(workbenchInputSchema);
       const missing = workbenchInputSchema.required.find((key) => typeof key === "string" && properties[key] && (params[key] == null || typeof params[key] === "string" && !params[key].trim()));
       if (typeof missing === "string") {
-        alert(`${t("workspace.enterText")} (${ts(properties[missing].title || missing)})`);
+        reject(`${t("workspace.enterText")} (${ts(properties[missing].title || missing)})`);
         return;
       }
     }
     if (!isVideo && !isAudio && !prompt.trim()) return;
     if (isImage && refImages.length < Number(imageRuntime.min_reference_images || 0)) {
-      alert(t("canvas.node.referenceVisualRequired"));
+      reject(t("canvas.node.referenceVisualRequired"));
       return;
     }
     if (isVideo && videoConfig.upload_profile === "first_frame" && Array.isArray(workbenchInputSchema.required) && workbenchInputSchema.required.includes("first_frame") && !videoMedia.first_frame?.url) {
-      alert(t("canvas.node.firstFrameRequired"));
+      reject(t("canvas.node.firstFrameRequired"));
       return;
     }
     if (isVideo && videoConfig.upload_profile !== "first_frame" && videoMedia.reference_images.length < (videoConfig.min_reference_images || 0)) {
-      alert(t("canvas.node.referenceVisualRequired"));
+      reject(t("canvas.node.referenceVisualRequired"));
       return;
     }
     if (isMiniMaxH3 || isGatewayVideo || isAliyunMultimodal || isAliyunHappyHorse) {
       if (videoMaterialMode === "first_frame" && !videoMedia.first_frame?.url) {
-        alert(t("canvas.node.firstFrameRequired"));
+        reject(t("canvas.node.firstFrameRequired"));
         return;
       }
       if (videoMaterialMode === "last_frame" && !videoMedia.last_frame?.url) {
-        alert(t("canvas.node.lastFrameRequired"));
+        reject(t("canvas.node.lastFrameRequired"));
         return;
       }
       if (videoMaterialMode === "first_last" && (!videoMedia.first_frame?.url || !videoMedia.last_frame?.url)) {
-        alert(t("canvas.node.firstLastFramesRequired"));
+        reject(t("canvas.node.firstLastFramesRequired"));
         return;
       }
       if (
@@ -1789,20 +1794,20 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         videoMedia.reference_videos.length === 0 &&
         videoMedia.reference_audios.length === 0
       ) {
-        alert(t("canvas.node.referenceVisualRequired"));
+        reject(t("canvas.node.referenceVisualRequired"));
         return;
       }
     }
     if (isVideo && videoReferenceBudget.limit !== undefined && videoReferenceBudget.total > videoReferenceBudget.limit) {
-      alert(t("video.materialLimit", { limit: videoReferenceBudget.limit }));
+      reject(t("video.materialLimit", { limit: videoReferenceBudget.limit }));
       return;
     }
     if (videoConfig.upload_profile === "aliyun_happyhorse_edit" && videoMedia.reference_videos.length !== 1) {
-      alert(ts("视频编辑需要上传一个待编辑视频"));
+      reject(ts("视频编辑需要上传一个待编辑视频"));
       return;
     }
     if (isVeoFramePair && !videoMedia.first_frame?.url) {
-      alert(t("canvas.node.firstFrameRequired"));
+      reject(t("canvas.node.firstFrameRequired"));
       return;
     }
     if (
@@ -1810,17 +1815,18 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       videoMaterialMode === "reference" &&
       videoMedia.reference_images.length === 0
     ) {
-      alert(t("canvas.node.referenceVisualRequired"));
+      reject(t("canvas.node.referenceVisualRequired"));
       return;
     }
     if (isVideo) {
       const selectionError = videoSelectionError(workbenchInputSchema, params);
       if (selectionError) {
         const label = selectionError === "duration" ? t("video.duration") : selectionError === "resolution" ? t("video.resolution") : selectionError === "orientation" ? t("video.orientation") : t("video.ratio");
-        alert(`${label}不可用`);
+        reject(`${label}不可用`);
         return;
       }
     }
+    setComposerError("");
     const requestVersion = ++mediaRequestRef.current;
     mediaPollRef.current?.();
     setTaskStatus("pending");
@@ -1868,12 +1874,9 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       });
       if (requestVersion !== mediaRequestRef.current) return;
       setTaskStatus(task.status);
-      setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || "" : "");
+      setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || t("workspace.insufficientBalance") : "");
       setTaskProgress(fallbackProgress(task.status, 8));
-      if (isFailedStatus(task.status)) {
-        alert(task.error_message || t("workspace.insufficientBalance"));
-        return;
-      }
+      if (isFailedStatus(task.status)) return;
       mediaPollRef.current = pollAsync(async (signal) => {
         const nextTask = await api<{
           status: string;
@@ -1882,7 +1885,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         }>(`/api/tasks/${task.task_no}`, { signal });
         if (signal.aborted) return;
         setTaskStatus(nextTask.status);
-        setTaskError(isFailedStatus(nextTask.status) ? nextTask.error_message?.trim() || "" : "");
+        setTaskError(isFailedStatus(nextTask.status) ? nextTask.error_message?.trim() || t("workspace.generationFailed") : "");
         if (nextTask.status === "succeeded") {
           const media = extractTaskOutput(nextTask.output);
           setTaskOutput(media.videoURLs[0]?.url || media.audioURL || media.imageURLs[0] || null);
@@ -1893,7 +1896,6 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
           return;
         }
         if (isFailedStatus(nextTask.status)) {
-          alert(nextTask.error_message || t("workspace.generationFailed"));
           mediaPollRef.current?.();
           return;
         }
@@ -1913,7 +1915,6 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       const message = err instanceof Error ? err.message : t("workspace.submitFailed");
       setTaskStatus("failed");
       setTaskError(message);
-      alert(message);
     }
   };
 
@@ -1993,7 +1994,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         </div>
       )}
       {/* Top action bar */}
-      <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-1.5 sm:py-3 max-lg:border-b max-lg:border-white/60 shrink-0 flex-wrap bg-white/35 backdrop-blur-xl dark:bg-white/[0.02] dark:border-white/10">
+      <div className="relative z-40 flex items-center justify-between gap-2 px-3 sm:px-5 py-1.5 sm:py-3 max-lg:border-b max-lg:border-white/60 shrink-0 flex-wrap bg-white/35 backdrop-blur-xl dark:bg-white/[0.02] dark:border-white/10">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => {
@@ -2034,7 +2035,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             )}
           </button>
           {notifOpen && (
-            <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 sm:mt-2 sm:w-[320px] top-16 sm:top-auto soft-card z-30 max-h-[60vh] overflow-hidden flex flex-col min-w-0">
+            <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 sm:mt-2 sm:w-[320px] top-16 sm:top-auto soft-card z-40 max-h-[60vh] overflow-hidden flex flex-col min-w-0">
               <div className="flex items-center justify-between px-3 py-2 shrink-0 border-b border-gray-50 dark:border-white/10">
                 <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
                   {t("notifications.title")}{unread > 0 ? ` (${unread})` : ""}
@@ -2374,9 +2375,6 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   <div className="min-w-0 flex-1">
                     <span className="text-gray-500">{ts(UI_TEXT.taskStatus)}:</span>
                     <span className={`ml-1 font-medium ${isFailedStatus(taskStatus) ? "text-red-500 dark:text-red-300" : ""}`}>{ts(statusLabel(taskStatus))}</span>
-                    {isFailedStatus(taskStatus) && taskError ? (
-                      <span className="ml-2 break-words text-red-500 dark:text-red-300">{taskError}</span>
-                    ) : null}
                   </div>
                   <div className="flex items-center gap-2 text-xs text-gray-400">
                     {isSucceededStatus(taskStatus) && isImage && taskImages.length > 0 && (
@@ -2390,6 +2388,9 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     )}
                   </div>
                 </div>
+                {isFailedStatus(taskStatus) && taskError ? (
+                  <p className="mt-3 break-words text-sm leading-6 text-red-500 dark:text-red-300">{taskError}</p>
+                ) : null}
                 {!isSucceededStatus(taskStatus) && !isFailedStatus(taskStatus) && (
                   <div className="mt-4 h-2 overflow-hidden rounded-full bg-gray-100">
                     <div
@@ -2424,6 +2425,9 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       {/* Input section */}
       <div className="shrink-0 px-3 sm:px-5 pt-2 max-lg:pt-2 pb-4 sm:pb-6 max-lg:pb-4">
         <div className="w-full max-w-[980px] mx-auto">
+          {composerError ? (
+            <p role="alert" className="mb-2 px-1 text-sm leading-6 text-red-500 dark:text-red-300">{composerError}</p>
+          ) : null}
           <div className="flex items-center justify-between text-xs text-gray-400 mb-2 px-1">
             <div className="flex items-center gap-1.5">
             <Plus size={12} />
@@ -2680,6 +2684,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   config={videoUploadConfig}
                   media={videoMedia}
                   onChange={setVideoMedia}
+                  onError={setComposerError}
                   mode={videoMaterialMode}
                   draftTaskId={String(params.draft_task_id || "")}
                   onDraftTaskIdChange={(value) => setParams({ ...params, draft_task_id: value })}
@@ -2692,6 +2697,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     references={videoMentionsEnabled ? promptReferences : undefined} config={videoUploadConfig}
                     media={videoMedia}
                     onChange={setVideoMedia}
+                    onError={setComposerError}
                     mode={videoMaterialMode}
                     showBudgetNotice={!isGrokVideo && !isZexMiniMax}
                     portraitAssetId={String(params.portrait_asset_id || "")}
@@ -2719,7 +2725,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             ) : isVideo ? (
               <div className="flex flex-col">
                 <div className="px-3 pt-3 sm:px-4">
-                  <VideoUploadArea references={videoMentionsEnabled ? promptReferences : undefined} config={videoUploadConfig} media={videoMedia} onChange={setVideoMedia} mode={isEnhancedVideoMaterial ? videoMaterialMode : undefined} />
+                  <VideoUploadArea references={videoMentionsEnabled ? promptReferences : undefined} config={videoUploadConfig} media={videoMedia} onChange={setVideoMedia} onError={setComposerError} mode={isEnhancedVideoMaterial ? videoMaterialMode : undefined} />
                 </div>
                 <VideoPromptTextarea enabled={videoMentionsEnabled} references={promptReferences} onValueChange={setPrompt}
                   value={prompt}
@@ -2760,7 +2766,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </div>
             ) : isAudio && audioConfig.input_layout === "dual" ? (
               <div className="flex flex-col">
-                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} /></div>}
+                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} onError={setComposerError} /></div>}
               <div className="grid grid-cols-1 divide-y divide-gray-50 md:grid-cols-2 md:divide-x md:divide-y-0">
                 <textarea
                   value={prompt}
@@ -2794,7 +2800,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </div>
             ) : isAudio ? (
               <div className="flex flex-col">
-                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} /></div>}
+                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} onError={setComposerError} /></div>}
                 <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={promptPlaceholder} rows={4} className="w-full resize-none bg-transparent px-4 py-3 text-sm placeholder:text-gray-400 focus:outline-none" onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); } }} />
               </div>
             ) : (

@@ -261,6 +261,25 @@ export default function WorksPage() {
     load();
   }, []);
 
+  useEffect(() => {
+    const workID = new URLSearchParams(window.location.search).get("work")?.trim();
+    if (!workID || loading) return;
+    const found = works.find((item) => item.public_id === workID);
+    if (found) {
+      setPreview({ work: found, index: 0 });
+      return;
+    }
+    let cancelled = false;
+    api<Work>(`/api/works/${encodeURIComponent(workID)}`)
+      .then((work) => {
+        if (!cancelled) setPreview({ work, index: 0 });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, works]);
+
   const rows = useMemo(
     () =>
       works

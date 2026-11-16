@@ -451,14 +451,14 @@ test("image schema fields remain editable and the same explicit size reaches quo
   assert.equal(JSON.parse(ctx.estimateBody).params.count, 3);
 });
 
-test("open history hides the model intro and lists items in document flow", () => {
+test("history opens from the same dropdown as photo and novel and keeps the model intro", () => {
   const source = sourceFile("ModelWorkspace.tsx");
   const text = source.getFullText();
-  const panel = text.slice(text.indexOf("{historyOpen && ("), text.indexOf("{messages.length === 0"));
-  assert.equal(panel.includes("fixed"), false);
-  assert.equal(panel.includes("absolute"), false);
-  assert.match(panel, /flex flex-col gap-1/);
+  const panel = text.slice(text.indexOf("data-starai-history"), text.indexOf("{messages.length === 0"));
+  assert.match(panel, /historyOpen && \(/);
+  assert.match(panel, /sm:absolute sm:left-0/);
   assert.match(panel, /loadTaskHistory\(item\.id\)/);
   assert.match(panel, /loadConversation\(item\.id\)/);
-  assert.match(text, /\{!historyOpen && \([\s\S]{0,240}modelDescription/);
+  assert.equal(text.includes("inset-y-0 left-0"), false);
+  assert.doesNotMatch(text, /\{!historyOpen && \([\s\S]{0,240}modelDescription/);
 });

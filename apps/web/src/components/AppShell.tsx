@@ -16,6 +16,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { WorkbenchTopActions } from "./WorkbenchTopActions";
 import { AgentIcon } from "./workbench/AgentIcon";
 import { galleryLanguageLabel, referenceTaxonomyLabel, type GalleryLanguage } from "./workbench/galleryReference";
+import { creativeAgentVisible } from "@/lib/retestDecisions";
 
 function WorkspaceLoading() {
   const { t } = useI18n();
@@ -444,11 +445,10 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
     });
   }, [agents, agentsLoaded, agentSearch, agentCategory, t]);
 
-  const showCreativeAgentModel = useMemo(() => {
-    if (!creativeAgent || (category !== "all" && category !== "chat")) return false;
-    const q = search.trim().toLowerCase();
-    return !q || `${creativeAgent.name} ${creativeAgent.description || ""} agent 通用智能体`.toLowerCase().includes(q);
-  }, [category, creativeAgent, search]);
+  const showCreativeAgentModel = useMemo(
+    () => creativeAgentVisible(creativeAgent, search),
+    [creativeAgent, search]
+  );
 
   const showApiDocEntry = useMemo(() => {
     if (!apiDocsVisible) return false;
@@ -585,6 +585,11 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                 placeholder={t("common.searchModels")}
                 className="flex-1 bg-transparent text-xs focus:outline-none placeholder:text-gray-400"
               />
+              {search ? (
+                <button type="button" aria-label={t("common.clear")} onClick={() => setSearch("")} className="text-gray-400 hover:text-gray-700">
+                  <X size={14} />
+                </button>
+              ) : null}
             </div>
           </div>
           <div className="flex-1 overflow-y-auto px-2.5 space-y-2 min-h-0">

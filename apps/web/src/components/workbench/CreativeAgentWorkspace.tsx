@@ -17,6 +17,7 @@ import { AgentIcon } from "./AgentIcon";
 import { AgentRichText } from "./AgentRichText";
 import { downloadAgentDocument, requestsAgentDocument } from "./agentDocumentExport";
 import { ChatTopTools, type BottomBarState } from "./BottomBar";
+import { CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel } from "@/lib/retestDecisions";
 import { AGENT_THEMES } from "./categoryMeta";
 import { finalWorkflowMedia, workflowMaterials, workflowOutputIssue, workflowSuccessMessage, updateWorkflowMessages, type TaskState, type WorkflowMessage } from "./creativeAgentWorkflow";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -1571,12 +1572,12 @@ export function CreativeAgentWorkspace({
               <button type="button" onClick={() => setGuideOpen(true)} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs text-gray-500 transition hover:bg-gray-50 hover:text-gray-700 dark:text-gray-300 dark:hover:bg-white/5 dark:hover:text-white"><HelpCircle size={15} />{ts("玩法说明")}</button>
             </div>
             <div className="flex min-h-[62px] items-center gap-2 px-2 py-2 sm:min-h-[104px] sm:items-stretch sm:gap-3 sm:px-4 sm:py-3">
-              <button type="button" onClick={() => uploadRef.current?.click()} disabled={uploading || bottom.files.length >= 10} className="relative flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50 text-gray-500 transition hover:border-primary/40 hover:bg-primary/5 hover:text-primary disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 sm:h-auto sm:w-20 sm:gap-1.5 sm:rounded-2xl" aria-label={t("上传素材")}>
-                {uploading ? <Loader2 size={19} className="animate-spin text-primary" /> : <Upload size={19} />}
-                <span className="hidden text-[10px] sm:block">{uploading ? t("上传中") : t("上传文件")}</span>
-                <span className="absolute -bottom-1 -right-1 rounded-full bg-gray-700 px-1 text-[8px] leading-4 text-white dark:bg-gray-200 dark:text-gray-900 sm:static sm:bg-transparent sm:px-0 sm:text-[9px] sm:leading-normal sm:text-gray-400 dark:sm:bg-transparent dark:sm:text-gray-400">{bottom.files.length}/10</span>
+              <button type="button" onClick={() => uploadRef.current?.click()} disabled={uploading || bottom.files.length >= 10} className={`${REFERENCE_UPLOAD_CARD_CLASS} relative cursor-pointer transition hover:border-primary/40 hover:bg-primary/5 hover:text-primary disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300`} aria-label={t("上传素材")}>
+                {uploading ? <Loader2 size={17} className="animate-spin text-primary" /> : <Upload size={17} />}
+                <span className="whitespace-nowrap text-[10px]">{uploading ? t("上传中") : t("上传文件")} {bottom.files.length}/10</span>
+                <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(CHAT_FILE_ACCEPT)}</span>
               </button>
-              <input ref={uploadRef} type="file" multiple accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.md" className="hidden" onChange={(event) => { void uploadFiles(event.target.files); event.target.value = ""; }} />
+              <input ref={uploadRef} type="file" multiple accept={CHAT_FILE_ACCEPT} className="hidden" onChange={(event) => { void uploadFiles(event.target.files); event.target.value = ""; }} />
               <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendMessage(); } }} placeholder={t("描述想法，或上传参考素材直接创作。")} rows={3} aria-label={t("创作需求")} className="min-h-[48px] min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm leading-relaxed text-gray-700 outline-none placeholder:text-gray-400 dark:text-gray-100 dark:placeholder:text-gray-500 sm:min-h-[88px] sm:py-2" />
             </div>
             {bottom.files.length > 0 && (

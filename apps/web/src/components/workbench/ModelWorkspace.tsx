@@ -4,6 +4,7 @@ import { readEventStream } from "@/lib/eventStream";
 import { pollAsync } from "@/lib/pollAsync";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -23,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { api, apiCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
+import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, activeTaskStorageKey, mediaSubmitClearsInput, notificationWorkPath, openedHistoryPrompt, shouldConfirmNewTask, terminalTaskProgress, withSecondsSettlementNote } from "@/lib/retestDecisions";
 import type { Model } from "@starai/shared-types";
 import {
   buildAudioTaskParams,
@@ -789,6 +791,7 @@ function InputToolbarMeta({
 
 export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpenNav, onRecharge }: Props) {
   const { t, td, ts } = useI18n();
+  const router = useRouter();
   const [prompt, setPrompt] = useState(initialPrompt || "");
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState(false);
@@ -807,6 +810,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const [taskImages, setTaskImages] = useState<string[]>([]);
   const [taskVideos, setTaskVideos] = useState<VideoResult[]>([]);
   const [taskProgress, setTaskProgress] = useState(0);
+  const [mediaNotice, setMediaNotice] = useState("");
   const [params, setParams] = useState<Record<string, unknown>>(() => ({
     ...(model.category === "video" || model.category === "audio"
       ? { ...schemaDefaultsFromFields(model.input_schema), ...(model.default_params || {}) }
@@ -832,7 +836,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifItems, setNotifItems] = useState<
-    { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string }[]
+    { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string; work_public_id?: string }[]
   >([]);
   const unread = useNotificationStore((s) => s.unread);
   const setUnread = useNotificationStore((s) => s.setUnread);
@@ -868,6 +872,80 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     mediaRequestRef.current += 1;
     mediaPollRef.current?.();
   }, [model.code]);
+  useEffect(() => {
+    if (!mediaNotice) return;
+    const timer = window.setTimeout(() => setMediaNotice(""), 3200);
+    return () => window.clearTimeout(timer);
+  }, [mediaNotice]);
+  useEffect(() => {
+    const raw = window.sessionStorage.getItem(activeTaskStorageKey(model.code));
+    if (!raw) return;
+    let taskNo = "";
+    try {
+      taskNo = String((JSON.parse(raw) as { task_no?: string }).task_no || "");
+    } catch {
+      return;
+    }
+    if (!taskNo) return;
+    let cancelled = false;
+    const requestVersion = ++mediaRequestRef.current;
+    void (async () => {
+      try {
+        const task = await api<{ status: string; output?: Record<string, unknown>; error_message?: string }>(`/api/tasks/${taskNo}`);
+        if (cancelled || requestVersion !== mediaRequestRef.current) return;
+        let progress = fallbackProgress(task.status);
+        if (!isSucceededStatus(task.status) && !isFailedStatus(task.status)) {
+          try {
+            const events = await api<unknown[]>(`/api/tasks/${taskNo}/events`);
+            const reported = latestProgressFromEvents(events);
+            if (reported >= 0) progress = reported;
+          } catch {
+            /* keep the last known fallback */
+          }
+        }
+        const media = extractTaskOutput(task.output || {});
+        setTaskStatus(task.status);
+        setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || "" : "");
+        setTaskOutput(media.videoURLs[0]?.url || media.audioURL || media.imageURLs[0] || null);
+        setTaskImages(media.imageURLs);
+        setTaskVideos(media.videoURLs);
+        setTaskProgress(terminalTaskProgress(task.status, progress));
+        if (isSucceededStatus(task.status) || isFailedStatus(task.status)) return;
+        mediaPollRef.current = pollAsync(async (signal) => {
+          const nextTask = await api<{ status: string; output?: Record<string, unknown>; error_message?: string }>(`/api/tasks/${taskNo}`, { signal });
+          if (signal.aborted || cancelled) return;
+          setTaskStatus(nextTask.status);
+          setTaskError(isFailedStatus(nextTask.status) ? nextTask.error_message?.trim() || t("workspace.generationFailed") : "");
+          if (nextTask.status === "succeeded") {
+            const nextMedia = extractTaskOutput(nextTask.output || {});
+            setTaskOutput(nextMedia.videoURLs[0]?.url || nextMedia.audioURL || nextMedia.imageURLs[0] || null);
+            setTaskImages(nextMedia.imageURLs);
+            setTaskVideos(nextMedia.videoURLs);
+            setTaskProgress(100);
+            mediaPollRef.current?.();
+            return;
+          }
+          if (isFailedStatus(nextTask.status)) {
+            mediaPollRef.current?.();
+            return;
+          }
+          try {
+            const events = await api<unknown[]>(`/api/tasks/${taskNo}/events`, { signal });
+            if (signal.aborted) return;
+            const reported = latestProgressFromEvents(events);
+            if (reported >= 0) setTaskProgress((current) => Math.max(current, reported));
+          } catch {
+            if (!signal.aborted) setTaskProgress((current) => fallbackProgress(nextTask.status, current));
+          }
+        }, 2000);
+      } catch {
+        /* the saved task is no longer available */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [model.code, t]);
   // IMPORTANT:
   // Your project uses a "pseudo model" for multi-collab chat (seeded as code=multi_collab_chat),
   // and historically it was still under category="chat". So multi-collab mode must be detected by code too,
@@ -1019,6 +1097,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     : model.price_rule?.billing_type === "per_image" ? ts("按张计费")
     : model.price_rule?.billing_type === "dynamic" ? ts("动态计费")
     : ts("按次计费");
+  const perRunEstimate = estimatedCost != null ? t("workspace.estimatePerRun", { value: estimatedCost.toFixed(2) }) : "";
+  const videoCostHint = perRunEstimate
+    ? withSecondsSettlementNote(model.price_rule?.billing_type, perRunEstimate, t("workspace.settleByOutputSeconds"))
+    : null;
   const referenceAssetIds = useMemo(
     () =>
       [
@@ -1288,7 +1370,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     setNotifNeedLogin(false);
     setNotifLoading(true);
     api<{
-      items: { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string }[];
+      items: { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string; work_public_id?: string }[];
       unread: number;
     }>("/api/notifications")
       .then((r) => {
@@ -1299,6 +1381,14 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         setNotifItems([]);
       })
       .finally(() => setNotifLoading(false));
+  };
+
+  const openNotification = (id: number) => {
+    const item = notifItems.find((n) => n.id === id);
+    if (!item) return;
+    if (!item.is_read) void markNotifRead(id);
+    const path = notificationWorkPath(item.work_public_id);
+    if (path) router.push(path);
   };
 
   const markNotifRead = async (id: number) => {
@@ -1427,13 +1517,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       const media = extractTaskOutput(task.output || {});
       setMessages([]);
       setConversationId("");
-      setPrompt(
-        typeof task.input?.user_prompt === "string" && task.input.user_prompt.trim()
-          ? task.input.user_prompt
-          : typeof task.input?.prompt === "string"
-            ? task.input.prompt
-            : ""
-      );
+      setPrompt(openedHistoryPrompt());
       setTaskStatus(task.status);
       setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || "" : "");
       setTaskOutput(media.videoURLs[0]?.url || media.audioURL || media.imageURLs[0] || null);
@@ -1877,6 +1961,15 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || t("workspace.insufficientBalance") : "");
       setTaskProgress(fallbackProgress(task.status, 8));
       if (isFailedStatus(task.status)) return;
+      if (mediaSubmitClearsInput(task.status)) {
+        setPrompt("");
+        setRefImages([]);
+        setVideoMedia(EMPTY_VIDEO_MEDIA);
+        setAudioRef(null);
+        setBottom((prev) => ({ ...prev, files: [], asset_ids: [] }));
+        setMediaNotice(t("workspace.submitted"));
+      }
+      window.sessionStorage.setItem(activeTaskStorageKey(model.code), JSON.stringify({ task_no: task.task_no }));
       mediaPollRef.current = pollAsync(async (signal) => {
         const nextTask = await api<{
           status: string;
@@ -1967,6 +2060,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   return (
     <div className="model-workspace workspace-surface flex flex-col h-full min-h-0">
+      {mediaNotice ? (
+        <div role="status" className="fixed left-1/2 top-4 z-[80] -translate-x-1/2 rounded-2xl border border-emerald-200 bg-white px-4 py-2.5 text-sm text-emerald-700 shadow-lg">
+          {mediaNotice}
+        </div>
+      ) : null}
       {onOpenModelPicker && (
         <div className="lg:hidden flex items-center gap-2 px-3 py-2 bg-white/70 border-b border-white/60 shrink-0 backdrop-blur-xl dark:bg-white/[0.04] dark:border-white/10">
           <button
@@ -1998,7 +2096,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => {
+              if (shouldConfirmNewTask({ prompt, messages, taskOutput, taskImages, taskVideos }) && !window.confirm(t("workspace.confirmNewTask"))) return;
+              window.sessionStorage.removeItem(activeTaskStorageKey(model.code));
               setMessages([]);
+              setPrompt("");
               setTaskOutput(null);
               setTaskImages([]);
               setTaskVideos([]);
@@ -2009,17 +2110,41 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-primary text-dark text-[13px] font-semibold shadow-sm hover:bg-primary/90 transition"
           >
             <Plus size={15} />
-              <span className="hidden sm:inline">{t("common.newTask")}</span>
+              <span>{t("common.newTask")}</span>
           </button>
-          <div data-starai-history>
+          <div data-starai-history className="relative">
             <button
               onClick={openHistory}
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white text-gray-600 text-[13px] shadow-sm border border-gray-100 hover:border-gray-200 transition dark:bg-white/5 dark:text-gray-300 dark:border-white/10 dark:hover:border-white/20"
             >
               <History size={15} />
-              <span className="hidden sm:inline">{t("common.history")}</span>
-              <ChevronDown size={14} className="hidden sm:block" />
+              <span>{t("common.history")}</span>
+              <ChevronDown size={14} />
             </button>
+            {historyOpen && (
+              <div className="fixed left-4 right-4 top-[108px] z-[60] max-h-[60vh] overflow-y-auto rounded-2xl border border-gray-100 bg-white p-2 shadow-xl sm:absolute sm:left-0 sm:right-auto sm:top-auto sm:mt-2 sm:w-[320px] dark:border-white/10 dark:bg-gray-900">
+                {historyItems.length === 0 ? (
+                  <div className="p-5 text-center text-xs text-gray-400">{ts(UI_TEXT.historyEmpty)}</div>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    {historyItems.map((item) => (
+                      <button
+                        key={`${item.kind}-${item.id}`}
+                        type="button"
+                        onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
+                        className="w-full rounded-xl px-3 py-2 text-left transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/5"
+                      >
+                        <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title || item.id}</div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
+                          <span className="min-w-0 truncate">{new Date(item.updated_at).toLocaleString()}</span>
+                          {item.status && <span className="shrink-0 whitespace-nowrap">{ts(statusLabel(item.status))}</span>}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -2065,7 +2190,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     <button
                       key={n.id}
                       type="button"
-                      onClick={() => markNotifRead(n.id)}
+                      onClick={() => openNotification(n.id)}
                       className={`w-full max-w-full text-left px-3 py-2 rounded-xl transition-colors hover:bg-gray-50 overflow-hidden dark:hover:bg-white/5 ${n.is_read ? "" : "bg-primary/5"}`}
                     >
                       <div className="flex items-start gap-2 min-w-0">
@@ -2095,37 +2220,6 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       </div>
 
       <div className="relative flex min-h-0 flex-1">
-        {historyOpen && (
-          <aside
-            data-starai-history
-            className="absolute inset-y-0 left-0 z-20 flex w-[min(320px,88vw)] flex-col overflow-hidden p-3 lg:w-[clamp(0px,calc((100%-980px)/2-12px),320px)]"
-          >
-            <div className="soft-card min-h-0 flex-1 overflow-y-auto p-2">
-              {historyItems.length === 0 ? (
-                <div className="py-6 text-center text-xs text-gray-400">{ts(UI_TEXT.historyEmpty)}</div>
-              ) : (
-                <div className="flex flex-col gap-1">
-                  {historyItems.map((item) => (
-                    <button
-                      key={`${item.kind}-${item.id}`}
-                      type="button"
-                      onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
-                      className="w-full rounded-xl px-3 py-2 text-left transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/5"
-                    >
-                      <div className="truncate text-sm text-gray-800 dark:text-gray-100">
-                        {item.title || item.id}
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
-                        <span className="min-w-0 truncate">{new Date(item.updated_at).toLocaleString()}</span>
-                        {item.status && <span className="shrink-0 whitespace-nowrap">{ts(statusLabel(item.status))}</span>}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </aside>
-        )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Scrollable main */}
       <div className={`flex-1 px-3 sm:px-5 w-full ${hasConversation ? "overflow-y-auto pb-5 sm:pb-6" : "overflow-y-auto max-lg:overflow-y-auto pb-2 sm:pb-3"} min-h-0`}>
@@ -2370,7 +2464,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         ) : (
           <div className="max-w-[980px] mx-auto py-4">
             {taskStatus && (
-              <div className="soft-card p-5 mb-4 text-sm">
+              <div id="task-status-card" className="soft-card scroll-mb-6 p-5 mb-4 text-sm">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <span className="text-gray-500">{ts(UI_TEXT.taskStatus)}:</span>
@@ -2423,7 +2517,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       </div>
 
       {/* Input section */}
-      <div className="shrink-0 px-3 sm:px-5 pt-2 max-lg:pt-2 pb-4 sm:pb-6 max-lg:pb-4">
+      <div className="max-h-[46vh] shrink-0 overflow-y-auto px-3 sm:px-5 pt-2 max-lg:pt-2 pb-4 sm:pb-6 max-lg:pb-4">
         <div className="w-full max-w-[980px] mx-auto">
           {composerError ? (
             <p role="alert" className="mb-2 px-1 text-sm leading-6 text-red-500 dark:text-red-300">{composerError}</p>
@@ -2623,7 +2717,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                       <InputToolbarMeta
                         onPricing={() => setPricingOpen(true)}
                         pricingLabel={mediaPricingLabel}
-                        costHint={estimatedCost != null ? t("workspace.estimatePerRun", { value: estimatedCost.toFixed(2) }) : null}
+                        costHint={videoCostHint}
                       />
                     </div>
                   </div>
@@ -2749,9 +2843,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     </div>
                   ))}
                   {maxRefImages > 0 && refImages.length < maxRefImages ? (
-                    <label className="flex h-14 min-w-20 shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-2 text-gray-400 transition hover:border-primary/40 hover:bg-primary/5 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-primary/10">
+                    <label className={`${REFERENCE_UPLOAD_CARD_CLASS} cursor-pointer transition hover:border-primary/40 hover:bg-primary/5 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-primary/10`}>
                       <Plus size={17} /><span className="text-[10px] whitespace-nowrap">{t("common.reference")} {refImages.length}/{maxRefImages}</span>
-                      <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" disabled={uploading} onChange={(e) => { handleUpload(e.target.files); e.target.value = ""; }} />
+                      <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(IMAGE_FILE_ACCEPT)}</span>
+                      <input type="file" accept={IMAGE_FILE_ACCEPT} multiple className="hidden" disabled={uploading} onChange={(e) => { handleUpload(e.target.files); e.target.value = ""; }} />
                     </label>
                   ) : maxRefImages <= 0 ? <span className="text-xs text-gray-400">{t("model.referenceUnsupported")}</span> : null}
                 </div>
@@ -3047,12 +3142,19 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                 </div>
 
                 <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-                  <input
-                    value={modelSearch}
-                    onChange={(event) => setModelSearch(event.target.value)}
-                    placeholder={t("channel.searchModels")}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100"
-                  />
+                  <div className="relative">
+                    <input
+                      value={modelSearch}
+                      onChange={(event) => setModelSearch(event.target.value)}
+                      placeholder={t("channel.searchModels")}
+                      className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 pr-9 text-sm outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100"
+                    />
+                    {modelSearch ? (
+                      <button type="button" aria-label={t("common.clear")} onClick={() => setModelSearch("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700">
+                        <X size={14} />
+                      </button>
+                    ) : null}
+                  </div>
 
                   <section>
                     <div className="mb-2 flex items-center justify-between gap-3">

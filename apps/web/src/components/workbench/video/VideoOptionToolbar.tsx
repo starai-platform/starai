@@ -244,7 +244,7 @@ function renderFieldControl(
         }`}
       >
         <span className="text-gray-500 dark:text-gray-400">{iconFor(prop["x-icon"])}</span>
-        <span className="hidden sm:inline">
+        <span>
           {fieldTitle(t, ts, key, prop)}: {on ? "ON" : "OFF"}
         </span>
       </button>

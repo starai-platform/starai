@@ -56,8 +56,8 @@ export function MediaOptionMenu({
         }`}
       >
         <span className="text-gray-500 dark:text-gray-400">{icon}</span>
-        <span className={compactOnMobile ? "hidden sm:inline" : ""}>{activeLabel || label}</span>
-        <ChevronDown size={13} className={`text-gray-500 transition dark:text-gray-400 ${compactOnMobile ? "hidden sm:block" : ""} ${open ? "rotate-180" : ""}`} />
+        <span data-compact={compactOnMobile ? "true" : "false"}>{activeLabel || label}</span>
+        <ChevronDown size={13} className={`text-gray-500 transition dark:text-gray-400 ${open ? "rotate-180" : ""}`} />
       </button>
       {open && typeof document !== "undefined"
         ? createPortal(

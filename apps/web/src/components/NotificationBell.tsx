@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Bell } from "lucide-react";
+import { notificationWorkPath } from "@/lib/retestDecisions";
 import { api, hasUserSession } from "@/lib/api";
 import { useNotificationPolling } from "@/hooks/useNotificationPolling";
 import { useNotificationStore } from "@/store/notifications";
@@ -15,10 +17,12 @@ interface NotificationItem {
   type: string;
   is_read: boolean;
   created_at: string;
+  work_public_id?: string;
 }
 
 export function NotificationBell() {
   const { t, formatDate } = useI18n();
+  const router = useRouter();
   const unread = useNotificationStore((s) => s.unread);
   const decrementUnread = useNotificationStore((s) => s.decrementUnread);
   const clearUnread = useNotificationStore((s) => s.clearUnread);
@@ -118,7 +122,11 @@ export function NotificationBell() {
                 <button
                   key={n.id}
                   type="button"
-                  onClick={() => markRead(n.id)}
+                  onClick={() => {
+                    void markRead(n.id);
+                    const path = notificationWorkPath(n.work_public_id);
+                    if (path) router.push(path);
+                  }}
                   className={`w-full max-w-full overflow-hidden rounded-xl px-3 py-2 text-left transition-colors hover:bg-gray-50 dark:hover:bg-white/5 ${n.is_read ? "" : "bg-primary/5"}`}
                 >
                   <div className="flex min-w-0 items-start gap-2">

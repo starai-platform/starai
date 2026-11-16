@@ -8,6 +8,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { AssetPagination } from "./AssetPagination";
 import type { SystemAssetPick } from "./SystemAssetLibraryDialog";
 import { filterReferenceCases, loadReferenceGalleryManifest, referenceImageURL, type ReferenceGalleryItem } from "./galleryReference";
+import { acceptTypeLabel, CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS } from "@/lib/retestDecisions";
 
 const SystemAssetLibraryDialog = dynamic(() => import("./SystemAssetLibraryDialog").then(module => module.SystemAssetLibraryDialog));
 
@@ -872,13 +873,14 @@ export function ChatTopTools({
             onClick={() => fileRef.current?.click()}
             disabled={uploading || value.files.length >= 10}
             className={uploadVariant === "card"
-              ? "relative flex h-14 min-w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-2 text-gray-400 transition hover:border-primary/40 hover:bg-primary/5 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
+              ? `${REFERENCE_UPLOAD_CARD_CLASS} relative cursor-pointer transition hover:border-primary/40 hover:bg-primary/5 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300`
               : "relative h-9 max-sm:w-9 max-sm:px-0 max-sm:justify-center px-2 sm:px-3 rounded-xl bg-white border border-gray-100 text-gray-700 text-sm shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-50"}
             title={`${t("asset.uploadAttachment")} ${value.files.length}/10`}
           >
             {uploadVariant === "card" ? <>
               <Plus size={17} />
               <span className="whitespace-nowrap text-[10px]">{uploading ? t("common.uploading") : t("common.upload")} {value.files.length}/10</span>
+              <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(CHAT_FILE_ACCEPT)}</span>
             </> : <>
               <Upload size={16} className="text-gray-500 shrink-0" />
               <span className="hidden sm:inline whitespace-nowrap">{uploading ? t("common.uploading") : t("common.upload")}</span>
@@ -892,6 +894,7 @@ export function ChatTopTools({
             ref={fileRef}
             type="file"
             multiple
+            accept={CHAT_FILE_ACCEPT}
             className="hidden"
             onChange={(e) => {
               onFiles(e.target.files);
@@ -1631,7 +1634,7 @@ export function ChatTopTools({
                   {t("asset.chooseLocalFile", { kind: kindText(uploadKind) })}
                 </div>
                 <div className="text-sm text-gray-500 dark:text-gray-400">
-                  {t("asset.supportedFileDesc")}
+                  {acceptTypeLabel(referencePickMode ? "image/*" : uploadKind === "image" ? "image/*" : uploadKind === "video" ? "video/*" : uploadKind === "audio" ? "audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" : DOC_ACCEPT)}
                 </div>
                 <input
                   ref={uploadFileRef}

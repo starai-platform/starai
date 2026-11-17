@@ -111,6 +111,16 @@ test("video toolbar honors configured material labels and descriptions over gene
   assert.equal(ctx.fieldDesc(t,s=>s,"generation_mode",{description:"选择参考素材组合，上传对应素材。"}),"选择参考素材组合，上传对应素材。");
 });
 
+test("optionLabel_missingTranslation_keepsRawRatioAndResolution", () => {
+  const source = sourceFile("video/VideoOptionToolbar.tsx");
+  const ctx = { enumLabel: (prop, value) => prop.enumLabels?.[String(value)] || String(value ?? "") };
+  execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "optionLabel").getText(source), ctx);
+  const t = (key) => key === "video.option.ratio.adaptive" ? "智能适配" : "";
+  assert.equal(ctx.optionLabel(t, s => s, "ratio", { enum: ["16:9", "9:16", "1:1"] }, "16:9"), "16:9");
+  assert.equal(ctx.optionLabel(t, s => s, "resolution", { enum: ["720p", "1080p"] }, "720p"), "720p");
+  assert.equal(ctx.optionLabel(t, s => s, "ratio", {}, "adaptive"), "智能适配");
+});
+
 test("existing system asset dialog filters the requested media kind and confirms into the reference callback", () => {
   const source = sourceFile("BottomBar.tsx");
   const dialog = findNode(source, n => ts.isJsxSelfClosingElement(n) && n.tagName.getText(source) === "SystemAssetLibraryDialog");

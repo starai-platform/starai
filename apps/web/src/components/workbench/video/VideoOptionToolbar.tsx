@@ -92,7 +92,8 @@ function optionLabel(t: Translate, ts: TranslateSource, key: string, prop: Schem
   if (label !== raw) return ts(label);
   const lookup = `video.option.${key}.${raw}`;
   const translated = t(lookup);
-  if (translated !== lookup) return translated;
+  // t() returns "" for a missing key. Values such as 16:9 and 720p have no entry, so blank must not replace the raw label.
+  if (translated && translated !== lookup) return translated;
   return ts(enumLabel(prop, value) || raw);
 }
 

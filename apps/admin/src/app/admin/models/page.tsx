@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { adminApi, adminUploadFile } from "@/lib/api";
 import { AdminPagination } from "@/components/AdminPagination";
 import { imageInterfaceType, withImageInterfaceType } from "@/lib/image-interface";
-import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, configureZexUploadProfile, clearMediaTemplateRuntime, clearTemplateConnection } from "@/lib/multimedia-templates";
+import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedanceMini, configureZexUploadProfile, clearMediaTemplateRuntime, clearTemplateConnection } from "@/lib/multimedia-templates";
 
 // Keep lazy loading inside the form; suspending the page detaches its portal ref.
 const UpstreamIncludeEditor = dynamic(() => import("@/components/UpstreamIncludeEditor").then(module => module.UpstreamIncludeEditor), {
@@ -4911,6 +4911,10 @@ export default function ModelsPage() {
                       onChange={(e) => {
                         const value = e.target.value;
                         setVideoTemplateKey(value);
+                        if (value === "newapi_seedance_2_mini") {
+                          setForm((prev) => applyNewApiSeedanceMini(prev));
+                          return;
+                        }
                         if (MULTIMEDIA_TEMPLATES.some((item) => item.key === value)) {
                           setForm((prev) => applyMultimediaTemplate(prev, value));
                           return;
@@ -4973,6 +4977,10 @@ export default function ModelsPage() {
                         type="button"
                         className="shrink-0 rounded-lg border border-cyan-200 bg-white px-3 py-2 text-xs font-medium text-cyan-700 hover:bg-cyan-50"
                         onClick={() => {
+                          if (videoTemplateKey === "newapi_seedance_2_mini") {
+                            setForm((prev) => applyNewApiSeedanceMini(prev));
+                            return;
+                          }
                           if (MULTIMEDIA_TEMPLATES.some((item) => item.key === videoTemplateKey)) {
                             setForm((prev) => applyMultimediaTemplate(prev, videoTemplateKey));
                             return;

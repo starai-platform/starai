@@ -1,9 +1,47 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, configureZexUploadProfile, clearTemplateConnection, clearMediaTemplateRuntime } from "./multimedia-templates.ts";
+import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedanceMini, configureZexUploadProfile, clearTemplateConnection, clearMediaTemplateRuntime } from "./multimedia-templates.ts";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+
+test("new-api seedance mini keeps prompt mapping and does not reset price or gateway credentials", () => {
+  const template = MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_mini");
+  assert.equal(template.endpoint, "/v1/video/generations");
+  assert.equal(template.model, "doubao-seedance-2-0-mini-260615");
+  assert.equal(template.runtime.upstream.adapter, "native_media");
+  assert.equal(template.runtime.video.prompt_required, true);
+  assert.equal(template.runtime.video.max_reference_images, 9);
+  assert.equal(template.runtime.video.reference_videos.max, 0);
+  assert.equal(template.runtime.video.reference_audios.max, 0);
+  assert.deepEqual(template.runtime.upstream.map, {
+    duration: "seconds",
+    ratio: "metadata.ratio",
+    resolution: "metadata.resolution",
+    generate_audio: "metadata.generate_audio",
+    reference_images: "images",
+  });
+  assert.equal(template.schema.properties.resolution.default, "720p");
+  assert.deepEqual(template.schema.properties.resolution.enum, ["480p", "720p"]);
+  assert.equal(template.schema.properties.ratio.default, "16:9");
+  const price = '{"billing_type":"dynamic","strategy":"seedance_2_tokens","fallback_cost":2.48}';
+  const form = applyNewApiSeedanceMini({
+    category: "chat",
+    request_mode: "chat",
+    new_api_model: "old",
+    new_api_endpoint: "/v1/chat/completions",
+    new_api_extra_params: '{"connection":{"base_url":"https://gateway.example","api_key":"keep"}}',
+    runtime_rule: "{}",
+    price_rule: price,
+  });
+  assert.equal(form.price_rule, price);
+  assert.equal(JSON.parse(form.new_api_extra_params).connection.api_key, "keep");
+  assert.equal(JSON.parse(form.new_api_extra_params).connection.base_url, "https://gateway.example");
+  assert.equal(form.new_api_endpoint, "/v1/video/generations");
+  assert.equal(form.new_api_model, "doubao-seedance-2-0-mini-260615");
+  assert.equal(JSON.parse(form.runtime_rule).upstream.adapter, "native_media");
+  assert.equal(JSON.parse(form.runtime_rule).template_key, "newapi_seedance_2_mini");
+});
 
 test("Studio gateway duration defaults agree with the form schema", () => {
   for (const template of MULTIMEDIA_TEMPLATES.filter(item => /^zex_(seedance_2_0|minimax_h3)/.test(item.key))) {

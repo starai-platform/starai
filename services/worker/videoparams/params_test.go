@@ -859,6 +859,46 @@ func TestBuildUpstreamPayloadSupportsCompatibleSpeechMusicTemplate(t *testing.T)
 	}
 }
 
+func TestBuildUpstreamPayloadKeepsPromptForNewAPISeedance(t *testing.T) {
+	got := BuildUpstreamVideoPayload(
+		"doubao-seedance-2-0-mini-260615",
+		"doubao-seedance-2-0-mini-260615",
+		map[string]interface{}{
+			"upstream": map[string]interface{}{
+				"adapter": "native_media",
+				"include": []interface{}{"duration", "ratio", "resolution", "generate_audio", "reference_images"},
+				"map": map[string]interface{}{
+					"duration":         "seconds",
+					"ratio":            "metadata.ratio",
+					"resolution":       "metadata.resolution",
+					"generate_audio":   "metadata.generate_audio",
+					"reference_images": "images",
+				},
+			},
+		},
+		nil,
+		map[string]interface{}{
+			"prompt":           "小猫奔跑的视频",
+			"duration":         5,
+			"ratio":            "16:9",
+			"resolution":       "720p",
+			"generate_audio":   true,
+			"reference_images": []interface{}{"https://example.com/a.jpg"},
+		},
+	)
+	if got["prompt"] != "小猫奔跑的视频" || got["seconds"] != "5" || got["content"] != nil {
+		t.Fatalf("new-api seedance payload dropped prompt or rebuilt vendor content: %#v", got)
+	}
+	metadata, ok := got["metadata"].(map[string]interface{})
+	if !ok || metadata["ratio"] != "16:9" || metadata["resolution"] != "720p" || metadata["generate_audio"] != true {
+		t.Fatalf("new-api seedance metadata was not forwarded: %#v", got["metadata"])
+	}
+	images, ok := got["images"].([]interface{})
+	if !ok || len(images) != 1 || images[0] != "https://example.com/a.jpg" {
+		t.Fatalf("new-api seedance images were not forwarded: %#v", got["images"])
+	}
+}
+
 func TestBuildUpstreamPayloadSupportsVolcengineSeedance2(t *testing.T) {
 	got := BuildUpstreamVideoPayload(
 		"doubao-seedance-2",

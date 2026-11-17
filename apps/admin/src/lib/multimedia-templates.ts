@@ -155,6 +155,25 @@ export const MULTIMEDIA_TEMPLATES: MultimediaTemplate[] = [
     schema: schema(videoFields), defaults: { duration: 5 }, billing: "per_second",
     runtime: { video: video("first_frame", 1), upstream: native(["duration", "seed", "first_frame"], { map: { first_frame: "image" }, poll_path: "/v1/video/generations/{id}", response_map: { task_id: "task_id", status: "status", media_url: "url" } }) },
   },
+  {
+    key: "newapi_seedance_2_mini", label: "NEW API · Doubao Seedance 2.0 Mini", category: "video", endpoint: "/v1/video/generations", model: "doubao-seedance-2-0-mini-260615",
+    description: "按测试环境 Seedance 2.0 Mini 的参数，提交到 new-api 的 /v1/video/generations。保留顶层 prompt，时长写入 seconds，比例、分辨率和生成音频写入 metadata，参考图写入 images。不支持参考视频、参考音频和素材角色。套用时保留已有计费和网关地址。",
+    schema: schema({
+      duration: { ...field("视频时长", [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "clock", 1), default: 5 },
+      ratio: { ...field("视频比例", ["16:9", "9:16", "1:1", "4:3", "3:4"], "ratio", 2), default: "16:9" },
+      resolution: { ...field("分辨率", ["480p", "720p"], "4k", 3), default: "720p" },
+      generate_audio: { type: "boolean", title: "生成音频", default: true, "x-widget": "boolean_toggle", "x-icon": "music", "x-order": 4 },
+    }),
+    defaults: { duration: 5, ratio: "16:9", resolution: "720p", generate_audio: true }, billing: "per_second",
+    runtime: {
+      video: { ...video("seedance_2", 9), prompt_hint: "描述目标视频，可选上传参考图", reference_videos: { key: "reference_videos", max: 0 }, reference_audios: { key: "reference_audios", max: 0 } },
+      upstream: native(["duration", "ratio", "resolution", "generate_audio", "reference_images"], {
+        map: { duration: "seconds", ratio: "metadata.ratio", resolution: "metadata.resolution", generate_audio: "metadata.generate_audio", reference_images: "images" },
+        poll_path: "/v1/video/generations/{id}", poll_interval_sec: 10, poll_timeout_sec: 7200, request_timeout_sec: 120,
+        response_map: { task_id: "task_id", status: "status", media_url: "url" },
+      }),
+    },
+  },
   ...["json", "multipart"].map((format): MultimediaTemplate => ({
     key: `gateway_video_${format}`, label: `NEW API / OpenLux · /v1/videos ${format === "json" ? "JSON 二开" : "multipart"}`, category: "video", endpoint: "/v1/videos", model: "",
     description: "OpenAI Videos 任务协议，首帧使用 input_reference，时长使用 seconds；二开接口可修改 include/map/static、poll_path 与 response_map。",
@@ -217,6 +236,22 @@ export const MULTIMEDIA_TEMPLATES: MultimediaTemplate[] = [
     runtime: { audio: { input_layout: "single", prompt_required: true, show_channel: false, billing_hint: "estimated", count_options: [1], count_allow_custom: false, count_max: 1 }, upstream: native(["voice", "speed", "response_format"], { map: { prompt: "input" } }) },
   })),
 ];
+
+/** Seedance Mini through new-api. Keeps the saved price and gateway connection. */
+export function applyNewApiSeedanceMini<T extends { new_api_model: string; new_api_endpoint?: string; new_api_extra_params: string; runtime_rule: string; price_rule?: string; category?: string; request_mode?: string }>(current: T): T {
+  const template = MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_mini");
+  if (!template) return current;
+  return {
+    ...current,
+    category: "video",
+    request_mode: "video",
+    new_api_model: template.model,
+    new_api_endpoint: template.endpoint,
+    input_schema: JSON.stringify(template.schema, null, 2),
+    default_params: JSON.stringify(template.defaults, null, 2),
+    runtime_rule: JSON.stringify({ ...template.runtime, template_key: template.key, capabilities: { web_search: false, deep_think: false } }, null, 2),
+  };
+}
 
 export function applyMultimediaTemplate<T extends { new_api_model: string; new_api_extra_params: string; runtime_rule: string }>(current: T, key: string) {
   const template = MULTIMEDIA_TEMPLATES.find((item) => item.key === key);

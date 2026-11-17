@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedanceMini, configureZexUploadProfile, clearTemplateConnection, clearMediaTemplateRuntime } from "./multimedia-templates.ts";
+import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedance, applyNewApiSeedanceMini, configureZexUploadProfile, clearTemplateConnection, clearMediaTemplateRuntime } from "./multimedia-templates.ts";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
@@ -21,8 +21,29 @@ test("new-api seedance mini keeps prompt mapping and does not reset price or gat
     generate_audio: "metadata.generate_audio",
     reference_images: "images",
   });
+  assert.equal(template.schema.properties.generation_mode.default, "image");
+  assert.deepEqual(template.schema.properties.generation_mode.enum, ["image", "text"]);
+  assert.equal(template.defaults.generation_mode, "image");
+  assert.ok(!template.runtime.upstream.include.includes("generation_mode"));
+  assert.equal(template.runtime.upstream.response_map.media_url, "result_url");
   assert.equal(template.schema.properties.resolution.default, "720p");
   assert.deepEqual(template.schema.properties.resolution.enum, ["480p", "720p"]);
+  assert.equal(MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_fast").model, "doubao-seedance-2-0-fast-260128");
+  assert.deepEqual(MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_fast").schema.properties.resolution.enum, ["480p", "720p"]);
+  assert.equal(MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_standard").model, "doubao-seedance-2-0-260128");
+  assert.deepEqual(MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_standard").schema.properties.resolution.enum, ["480p", "720p", "1080p"]);
+  assert.equal(MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_5").model, "doubao-seedance-2-5-260628");
+  assert.deepEqual(MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_5").schema.properties.resolution.enum, ["480p", "720p", "1080p"]);
+  for (const key of ["newapi_seedance_2_fast", "newapi_seedance_2_standard", "newapi_seedance_2_5"]) {
+    const item = MULTIMEDIA_TEMPLATES.find((entry) => entry.key === key);
+    assert.equal(item.runtime.upstream.map.resolution, "metadata.resolution");
+    assert.equal(item.runtime.upstream.response_map.media_url, "result_url");
+    assert.equal(item.schema.properties.generation_mode.default, "image");
+    const applied = applyNewApiSeedance({ new_api_model: "old", new_api_extra_params: "{}", runtime_rule: "{}", price_rule: "keep" }, key);
+    assert.equal(applied.new_api_model, item.model);
+    assert.equal(applied.price_rule, "keep");
+    assert.equal(JSON.parse(applied.runtime_rule).template_key, key);
+  }
   assert.equal(template.schema.properties.ratio.default, "16:9");
   const price = '{"billing_type":"dynamic","strategy":"seedance_2_tokens","fallback_cost":2.48}';
   const form = applyNewApiSeedanceMini({

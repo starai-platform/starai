@@ -3132,7 +3132,15 @@ export default function ModelsPage() {
       const schemaResolutions = Array.isArray(parsedInputSchema?.properties?.resolution?.enum)
         ? parsedInputSchema.properties.resolution.enum.map(String)
         : [];
-      const unsupportedResolution = schemaResolutions.find((resolution: string) => !config.resolutions.includes(resolution));
+      const templateKey = String(parsedRuntimeRule?.template_key || videoTemplateKey || "");
+      const resolutionAllowList = templateKey === "newapi_seedance_2_standard"
+        ? ["480p", "720p", "1080p", "4k"]
+        : templateKey === "newapi_seedance_2_mini" || templateKey === "newapi_seedance_2_fast"
+          ? ["480p", "720p"]
+          : templateKey.startsWith("newapi_seedance_")
+            ? ["480p", "720p", "1080p"]
+            : config.resolutions;
+      const unsupportedResolution = schemaResolutions.find((resolution: string) => !resolutionAllowList.includes(resolution));
       if (unsupportedResolution) {
         setErr(`Seedance 2.0 ${config.label} 不支持 ${unsupportedResolution}，请重新应用对应标准模板`);
         return;

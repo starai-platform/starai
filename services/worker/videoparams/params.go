@@ -471,25 +471,81 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "doubao-seedance-2") {
 		return
 	}
-	refs := mediaURLList(out["reference_images"])
-	if len(refs) == 0 {
-		return
+	// new-api copies metadata onto the Ark body and keeps every metadata.content
+	// item except text. Images stay on the images array; video, audio, portrait
+	// and draft tasks have to travel inside metadata.content.
+	mode := strings.TrimSpace(fmt.Sprint(out["generation_mode"]))
+	if mode == "<nil>" {
+		mode = ""
 	}
-	content := make([]interface{}, 0, len(refs))
-	for _, mediaURL := range refs {
+	draftID := strings.TrimSpace(fmt.Sprint(out["draft_task_id"]))
+	if draftID == "<nil>" {
+		draftID = ""
+	}
+	var content []interface{}
+	add := func(kind string, urls []string) {
+		for _, mediaURL := range urls {
+			item := map[string]interface{}{"type": kind + "_url", "role": "reference_" + kind}
+			item[kind+"_url"] = map[string]interface{}{"url": mediaURL}
+			content = append(content, item)
+		}
+	}
+	if mode == "draft_task" && draftID != "" {
 		content = append(content, map[string]interface{}{
-			"type":      "image_url",
-			"role":      "reference_image",
-			"image_url": map[string]interface{}{"url": mediaURL},
+			"type": "draft_task", "draft_task": map[string]interface{}{"id": draftID},
 		})
+	} else if mode != "text" {
+		add("image", mediaURLList(out["reference_images"]))
+		if mode == "" || strings.Contains(mode, "video") {
+			add("video", mediaURLList(out["reference_videos"]))
+		}
+		if mode == "" || strings.Contains(mode, "audio") {
+			add("audio", mediaURLList(out["reference_audios"]))
+		}
+		if mode == "" || strings.Contains(mode, "image") || strings.Contains(mode, "video") {
+			portraitID := strings.TrimSpace(fmt.Sprint(out["portrait_asset_id"]))
+			if portraitID != "" && portraitID != "<nil>" {
+				if !strings.HasPrefix(portraitID, "asset://") {
+					portraitID = "asset://" + portraitID
+				}
+				kind := "image"
+				if strings.EqualFold(strings.TrimSpace(fmt.Sprint(out["portrait_asset_type"])), "video") {
+					kind = "video"
+				}
+				add(kind, []string{portraitID})
+			}
+		}
 	}
 	metadata, _ := out["metadata"].(map[string]interface{})
 	if metadata == nil {
 		metadata = map[string]interface{}{}
 	}
-	metadata["content"] = content
-	out["metadata"] = metadata
-	delete(out, "reference_images")
+	if raw, ok := metadata["duration"]; ok {
+		switch value := normalizeVideoDuration(raw).(type) {
+		case int:
+			if value > 0 {
+				out["seconds"] = strconv.Itoa(value)
+				delete(metadata, "duration")
+			}
+		case float64:
+			if value > 0 {
+				out["seconds"] = strconv.FormatFloat(value, 'f', -1, 64)
+				delete(metadata, "duration")
+			}
+		}
+	}
+	if len(content) > 0 {
+		if existing, ok := metadata["content"].([]interface{}); ok {
+			content = append(existing, content...)
+		}
+		metadata["content"] = content
+		out["metadata"] = metadata
+	} else if _, ok := metadata["duration"]; ok {
+		out["metadata"] = metadata
+	}
+	for _, key := range []string{"generation_mode", "draft_task_id", "portrait_asset_id", "portrait_asset_type", "reference_images", "reference_videos", "reference_audios"} {
+		delete(out, key)
+	}
 }
 
 func promoteSoraImageURL(out map[string]interface{}) {

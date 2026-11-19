@@ -123,8 +123,8 @@ function parseMultiCollabSnapshot(content: string): MultiCollabSnapshot | null {
   return null;
 }
 
-function isImageAttachment(file: { name: string }) {
-  return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name);
+function isImageFile(file: { name: string }) {
+  return isImageAttachment(file.name);
 }
 
 function MessageAttachments({ files }: { files?: { name: string; url?: string }[] }) {
@@ -133,7 +133,7 @@ function MessageAttachments({ files }: { files?: { name: string; url?: string }[
     <div className="mb-2 flex flex-wrap gap-1">
       {files.map((file) => (
         <span key={`${file.name}-${file.url || ""}`} className="inline-flex max-w-full items-center gap-1 rounded-full bg-black/10 px-2 py-0.5 text-[11px]">
-          {isImageAttachment(file) && file.url ? <img src={file.url} alt="" className="h-8 w-8 rounded object-cover" /> : null}
+          {isImageFile(file) && file.url ? <img src={file.url} alt="" className="h-8 w-8 rounded object-cover" /> : null}
           <span className="truncate">{file.name}</span>
         </span>
       ))}

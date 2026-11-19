@@ -472,6 +472,7 @@ const dictionary: Record<string, string> = {
     "common.noModels": "暂无模型",
     "common.noAgents": "暂无智能体",
     "common.notLoggedIn": "未登录",
+    "common.nicknameUnset": "未设置昵称",
     "common.online": "在线",
     "common.compute": "算力",
     "common.recharge": "充值",

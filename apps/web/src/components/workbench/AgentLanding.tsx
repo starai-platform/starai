@@ -25,6 +25,7 @@ export function AgentLanding({
   features,
   activeIndex,
   onSelect,
+  onPickTag,
   theme,
   generationType,
   compactOnMobile = false,
@@ -36,6 +37,7 @@ export function AgentLanding({
   features: AgentDisplayStep[];
   activeIndex: number;
   onSelect: (index: number) => void;
+  onPickTag?: (index: number) => void;
   theme: AgentLandingTheme;
   generationType: "image" | "video" | "mixed";
   compactOnMobile?: boolean;
@@ -65,9 +67,9 @@ export function AgentLanding({
         {workflowDescription && <p className="mx-auto mt-2 max-w-2xl px-3 text-xs leading-5 text-gray-500 dark:text-gray-300 sm:text-sm">{workflowDescription}</p>}
         <div className="mt-2 flex flex-wrap justify-center gap-1.5 sm:mt-3 sm:gap-2">
           {translatedHeroTags.map((tag, index) => (
-            <span key={`${tag}-${index}`} title={tag} className="max-w-[180px] truncate rounded-full border border-gray-200 bg-white/55 px-2.5 py-0.5 text-[11px] text-gray-500 backdrop-blur dark:border-white/10 dark:bg-white/5 dark:text-gray-300 sm:px-3 sm:py-1 sm:text-xs">
+            <button key={`${tag}-${index}`} type="button" title={tag} onClick={() => onPickTag?.(index)} className="max-w-[180px] truncate rounded-full border border-gray-200 bg-white/55 px-2.5 py-0.5 text-[11px] text-gray-500 backdrop-blur dark:border-white/10 dark:bg-white/5 dark:text-gray-300 sm:px-3 sm:py-1 sm:text-xs">
               {tag}
-            </span>
+            </button>
           ))}
         </div>
       </div>
@@ -126,7 +128,7 @@ export function AgentLanding({
               </div>
             </div>
           </div>
-          <div className="mt-4 flex justify-center gap-2 lg:mt-5">
+          <div className="mx-auto mt-4 flex w-full items-center justify-center gap-2 lg:mt-5">
             {safeFeatures.slice(0, 4).map((feature, index) => (
               <button
                 key={`${feature.title}-${index}`}

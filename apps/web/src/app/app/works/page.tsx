@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Download, ExternalLink, Film, Image as ImageIcon, Music, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { api, apiCached } from "@/lib/api";
 import type { Work } from "@starai/shared-types";
+import { galleryStatusText, publishAlreadySent } from "@/lib/clientIssueFixes";
 import { useI18n } from "@/i18n/I18nProvider";
 
 type MediaKind = "image" | "video" | "audio";
@@ -233,7 +234,7 @@ function MosaicPreview({ media, prompt, onOpen }: { media: MediaItem[]; prompt: 
 }
 
 export default function WorksPage() {
-  const { ts, td } = useI18n();
+  const { ts, td, locale } = useI18n();
   const [works, setWorks] = useState<Work[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"all" | MediaKind>("all");
@@ -378,6 +379,8 @@ export default function WorksPage() {
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {rows.map(({ work, media }) => {
               const cover = media[0];
+              const publishStatus = galleryStatusText(work.gallery_status, locale);
+              const alreadyPublished = publishAlreadySent(work.gallery_status);
               return (
                 <article key={work.public_id} className="group overflow-hidden rounded-2xl border border-gray-200/70 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg dark:border-white/10 dark:bg-gray-900">
                   <button type="button" className="relative block w-full bg-gray-100 text-left" onClick={() => setPreview({ work, index: 0 })} title={ts("预览作品")}>
@@ -395,11 +398,12 @@ export default function WorksPage() {
                     )}
                   </button>
                   <div className="p-4">
-                    <p className="line-clamp-2 min-h-[40px] text-sm leading-5 text-gray-800 dark:text-gray-100">{work.prompt || ts("未命名作品")}</p>
+                    <p className="line-clamp-2 text-sm leading-5 text-gray-800 dark:text-gray-100">{work.prompt || ts("未命名作品")}</p>
+                    {publishStatus ? <span className="mt-2 inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">{publishStatus}</span> : null}
                     <div className="mt-4 flex items-center justify-between gap-3 border-t border-gray-100 pt-3 dark:border-white/10">
                       <span className="text-xs text-gray-400">{new Date(work.created_at).toLocaleDateString()}</span>
                       <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => openPublish(work)} className="rounded-lg p-2 text-gray-400 hover:bg-gray-50 hover:text-secondary dark:hover:bg-white/5" title={ts("发布到广场")}>
+                        <button type="button" disabled={alreadyPublished} onClick={() => openPublish(work)} className="rounded-lg p-2 text-gray-400 hover:bg-gray-50 hover:text-secondary disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/5" title={alreadyPublished ? publishStatus : ts("发布到广场")}>
                           <Upload size={15} />
                         </button>
                         <button type="button" onClick={() => handleDelete(work.public_id)} className="rounded-lg p-2 text-gray-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10" title={ts("删除")}>
@@ -430,7 +434,7 @@ export default function WorksPage() {
               </button>
             </div>
             <div className="grid max-h-[calc(92vh-57px)] grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_300px]">
-              <div className="flex min-h-[320px] items-center justify-center bg-gray-950 p-3 sm:min-h-[520px] sm:p-4">
+              <div className="flex items-center justify-center bg-gray-950 p-3 sm:p-4">
                 {currentMedia.kind === "video" ? (
                   <video
                     src={currentMedia.url}
@@ -469,6 +473,10 @@ export default function WorksPage() {
                     </button>
                   ))}
                 </div>
+                <div className="mt-4 max-h-40 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-gray-700 dark:text-gray-200">{preview.work.prompt}</div>
+                {preview.work.metadata && Object.keys(preview.work.metadata).length > 0 ? (
+                  <pre className="mt-3 max-h-32 overflow-auto rounded-xl bg-gray-50 p-2 text-[11px] text-gray-500 dark:bg-white/5">{JSON.stringify(preview.work.metadata, null, 2)}</pre>
+                ) : null}
                 <div className="mt-4 flex flex-col gap-2">
                   <a href={currentMedia.url} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-gray-200 dark:hover:bg-white/5">
                     <ExternalLink size={16} />

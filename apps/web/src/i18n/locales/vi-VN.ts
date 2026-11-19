@@ -450,6 +450,7 @@ const dictionary: Record<string, string> = {
     "common.noModels": "Chưa có mô hình",
     "common.noAgents": "Chưa có tác nhân AI",
     "common.notLoggedIn": "Chưa đăng nhập",
+    "common.nicknameUnset": "Chưa có biệt danh",
     "common.online": "Trực tuyến",
     "common.compute": "Điểm tính toán",
     "common.recharge": "Nạp điểm",

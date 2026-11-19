@@ -1983,6 +1983,34 @@ func openAIStreamError(c *gin.Context, message string) {
 	_, _ = c.Writer.Write([]byte("data: " + string(data) + "\n\n"))
 }
 
+func chatMessagesWithImages(messages []runtime.ChatMessage, images []string) interface{} {
+	if len(images) == 0 {
+		return messages
+	}
+	lastUser := -1
+	for i, message := range messages {
+		if message.Role == "user" {
+			lastUser = i
+		}
+	}
+	if lastUser < 0 {
+		return messages
+	}
+	out := make([]map[string]interface{}, 0, len(messages))
+	for i, message := range messages {
+		if i != lastUser {
+			out = append(out, map[string]interface{}{"role": message.Role, "content": message.Content})
+			continue
+		}
+		parts := []map[string]interface{}{{"type": "text", "text": message.Content}}
+		for _, image := range images {
+			parts = append(parts, map[string]interface{}{"type": "image_url", "image_url": map[string]string{"url": image}})
+		}
+		out = append(out, map[string]interface{}{"role": message.Role, "content": parts})
+	}
+	return out
+}
+
 func (h *Handler) chatMultiStream(c *gin.Context, userID int64, input service.CompletionInput, channelKey string) {
 	if channelKey == "" {
 		if collabModel, err := h.models.GetFullByCode(c.Request.Context(), input.ModelCode); err == nil && collabModel != nil {
@@ -2135,7 +2163,7 @@ func (h *Handler) chatMultiStream(c *gin.Context, userID int64, input service.Co
 		}
 		resp, err := h.runtime.ChatCompletionWithConfig(ctx, model.NewAPIEndpoint, runtime.ChatRequest{
 			Model:       model.NewAPIModel,
-			Messages:    input.Messages,
+			Messages:    chatMessagesWithImages(input.Messages, stringListFromParam(input.Params["reference_images"])),
 			Temperature: service.ChatTemperature(model, temperature),
 		}, model.NewAPIExtraParams)
 		cancel()

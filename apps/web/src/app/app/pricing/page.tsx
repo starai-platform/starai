@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { Model } from "@starai/shared-types";
 import { ReferralShareButton } from "@/components/ReferralShareButton";
+import { displayTokenCurrency } from "@/lib/clientIssueFixes";
 import { useI18n } from "@/i18n/I18nProvider";
 
 function perM(r: Record<string, unknown>, key: string): number | null {
@@ -23,7 +24,7 @@ function priceText(m: Model, t: (key: string, vars?: Record<string, string | num
   if (!r) return "-";
   switch (r.billing_type) {
     case "per_token": {
-      const cur = typeof r.currency === "string" ? r.currency : "";
+      const cur = displayTokenCurrency(typeof r.currency === "string" ? r.currency : "");
       const parts: string[] = [];
       const input = perM(r, "input_price");
       const output = perM(r, "output_price");
@@ -106,7 +107,7 @@ export default function PricingPage() {
               <th className="px-5 py-3 text-left">{t("pricing.category")}</th>
               <th className="px-5 py-3 text-left">{t("pricing.billing")}</th>
               <th className="px-5 py-3 text-left">{t("pricing.price")}</th>
-              <th className="px-5 py-3 text-left">{t("pricing.status")}</th>
+              <th className="w-28 whitespace-nowrap px-5 py-3 text-left">{t("pricing.status")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100 dark:divide-white/10">
@@ -119,8 +120,8 @@ export default function PricingPage() {
                 <td className="px-5 py-4 text-gray-500 dark:text-gray-400">{categoryLabel(m.category)}</td>
                 <td className="px-5 py-4 text-gray-500 dark:text-gray-400">{billingLabel(m.price_rule?.billing_type)}</td>
                 <td className="px-5 py-4 text-gray-700 dark:text-gray-300">{priceText(m, t)}</td>
-                <td className="px-5 py-4">
-                  <span className={`rounded-full px-2 py-1 text-xs ${m.is_enabled ? "bg-green-50 text-green-600 dark:bg-green-500/10 dark:text-green-300" : "bg-gray-100 text-gray-500 dark:bg-white/10 dark:text-gray-400"}`}>
+                <td className="w-28 whitespace-nowrap px-5 py-4">
+                  <span className={`inline-block min-w-[4.5rem] whitespace-nowrap rounded-full px-2 py-1 text-center text-xs ${m.is_enabled ? "bg-green-50 text-green-600 dark:bg-green-500/10 dark:text-green-300" : "bg-gray-100 text-gray-500 dark:bg-white/10 dark:text-gray-400"}`}>
                     {m.is_enabled ? t("pricing.enabled") : t("pricing.disabled")}
                   </span>
                 </td>

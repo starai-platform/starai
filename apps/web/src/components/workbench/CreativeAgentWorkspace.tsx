@@ -18,6 +18,7 @@ import { AgentRichText } from "./AgentRichText";
 import { downloadAgentDocument, requestsAgentDocument } from "./agentDocumentExport";
 import { ChatTopTools, type BottomBarState } from "./BottomBar";
 import { CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel } from "@/lib/retestDecisions";
+import { appendSuggestion, canSendCustomMedia, uploadTooLargeMessage } from "@/lib/clientIssueFixes";
 import { AGENT_THEMES } from "./categoryMeta";
 import { finalWorkflowMedia, workflowMaterials, workflowOutputIssue, workflowSuccessMessage, updateWorkflowMessages, type TaskState, type WorkflowMessage } from "./creativeAgentWorkflow";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -405,7 +406,7 @@ export function CreativeAgentWorkspace({
   onRecharge?: () => void;
   walletBalance?: number;
 }) {
-  const { t, ts } = useI18n();
+  const { t, ts, locale } = useI18n();
   const { site_logo: siteLogo, site_name: siteName } = useSiteBranding();
   const [messages, setMessages] = useState<Message[]>([]);
   const user = useAuthStore((state) => state.user);
@@ -650,12 +651,17 @@ export function CreativeAgentWorkspace({
   );
   const customModels = customMediaType === "video" ? videoModels : customMediaType === "speech" ? speechModels : customMediaType === "music" ? musicModels : imageModels;
   const customModelCode = customMediaType === "video" ? videoModelCode : customMediaType === "speech" ? speechModelCode : customMediaType === "music" ? musicModelCode : imageModelCode;
+  const customMediaBlocked = customEnabled && !canSendCustomMedia(customMediaType, customModelCode);
   const activeMobileFeature = CREATIVE_FEATURES[activeFeature] || CREATIVE_FEATURES[0];
   const ActiveMobileFeatureIcon = MOBILE_FEATURE_ICONS[activeFeature] || Sparkles;
 
   const uploadFiles = async (files: FileList | null) => {
     if (!files?.length) return;
-    const selected = Array.from(files).slice(0, Math.max(0, 10 - bottom.files.length));
+    const selected = Array.from(files).slice(0, Math.max(0, 10 - bottom.files.length)).filter((file) => {
+      const tooLarge = uploadTooLargeMessage(file.size, locale);
+      if (tooLarge) setError(tooLarge);
+      return !tooLarge;
+    });
     if (!selected.length) return;
     setUploading(true);
     setError("");
@@ -1364,7 +1370,11 @@ export function CreativeAgentWorkspace({
               heroTags={HOT_PROMPTS.map(ts)}
               features={CREATIVE_FEATURES.map((feature) => ({ ...feature, title: ts(feature.title), subtitle: ts(feature.subtitle) }))}
               activeIndex={activeFeature}
-              onSelect={setActiveFeature}
+              onSelect={(index) => {
+                setActiveFeature(index);
+                setPrompt((current) => appendSuggestion(current, ts(HOT_PROMPTS[index] || "")));
+              }}
+              onPickTag={(index) => setPrompt((current) => appendSuggestion(current, ts(HOT_PROMPTS[index] || "")))}
               theme={AGENT_THEMES.comic}
               generationType="mixed"
               compactOnMobile
@@ -1429,13 +1439,14 @@ export function CreativeAgentWorkspace({
                       <div className="mt-2 rounded-xl border border-primary/30 bg-primary/5 p-3">
                         <div className="text-xs text-gray-500">{message.planState === "pending" ? t("待确认 · 确认后会调用模型并产生相应费用") : message.planState === "submitted" ? message.plan.plan_version ? t("已提交确认方案") : t("历史已执行任务（旧版）") : t("历史或已失效方案 · 更新后确认即可继续")}</div>
                         {message.plan.model_code ? <div className="mt-1 text-xs">方案版本：{message.plan.plan_version || "旧版"} · 模型：{message.plan.model_code}</div> : null}
+                        {message.plan.intent === "video" ? <div className="mt-1 text-xs">{message.plan.model_code ? ts(`将使用视频模型：${message.plan.model_code}`) : ts("将使用视频模型：未指定，不能生成")}</div> : null}
                         {message.plan.workflow_code ? <div className="mt-1 text-xs text-gray-600 dark:text-gray-300">工作流：{message.plan.workflow_code}{typeof message.plan.route_confidence === "number" && message.plan.route_confidence > 0 ? ` · 匹配度 ${Math.round(message.plan.route_confidence * 100)}%` : ""}{message.plan.route_changed ? ` · ${ts("已按新需求切换")}` : ""}{message.plan.route_reason ? ` · ${message.plan.route_reason}` : ""}</div> : null}
                         {message.plan.model_selection_reason ? <div className="mt-1 text-xs text-gray-500">{message.plan.model_selection_reason}</div> : null}
                         {message.plan.cost_estimate_note ? <div className="mt-1 rounded-lg bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{message.plan.cost_estimate_available && typeof message.plan.estimated_cost === "number" ? `${t("预计费用")}：${message.plan.estimated_cost.toFixed(4)}（${t("账户计费单位")}） · ` : ""}{message.plan.cost_estimate_note}</div> : null}
                         {message.plan.slots ? <div className="mt-1 text-xs text-gray-500">{[message.plan.slots.platform ? `用途：${message.plan.slots.platform}` : "", message.plan.slots.target_duration_sec ? `${message.plan.slots.target_duration_sec} 秒` : "", message.plan.slots.aspect_ratio === "16:9" ? t("16:9 横屏") : message.plan.slots.aspect_ratio === "9:16" ? t("9:16 竖屏") : message.plan.slots.aspect_ratio, message.plan.slots.character, message.plan.slots.style].filter(Boolean).join(" · ")}</div> : null}
                         <details className="mt-2"><summary className="cursor-pointer">{ts("查看完整方案 / 文案")}</summary><div className="mt-2 whitespace-pre-wrap">{message.plan.prompt || String(message.plan.slots?.generation_prompt || message.plan.slots?.script || ts("尚未形成可执行正文，请先完善需求"))}</div></details>
                         {message.planState === "pending" ? <div className="mt-3 flex flex-wrap gap-2">
-                          <button type="button" disabled={busy} onClick={() => void confirmPlan(index)} className="rounded-lg bg-primary px-4 py-2 text-dark disabled:opacity-50">{ts("确认并开始生成")}</button>
+                          <button type="button" disabled={busy || (message.plan.intent === "video" && !message.plan.model_code)} onClick={() => void confirmPlan(index)} className="rounded-lg bg-primary px-4 py-2 text-dark disabled:opacity-50">{ts("确认并开始生成")}</button>
                           <button type="button" disabled={busy} onClick={() => void cancelPlan(index)} className="rounded-lg border border-gray-300 px-4 py-2">{ts("取消")}</button>
                           <span className="self-center text-xs text-gray-500">{ts("修改需求可直接在下方输入")}</span>
                         </div> : null}
@@ -1619,7 +1630,8 @@ export function CreativeAgentWorkspace({
                 )}
                 {assetIDs.length > 0 && <span className="whitespace-nowrap text-xs text-gray-400">{ts("已选素材")} {assetIDs.length}</span>}
               </fieldset>
-              <button type="button" onClick={() => void sendMessage()} disabled={busy || !prompt.trim() || !chatModelCode} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary text-white shadow-md transition hover:bg-secondary/90 disabled:opacity-40 sm:h-12 sm:w-12" aria-label={t("发送")}>
+              {customMediaBlocked ? <span className="max-w-28 text-right text-[11px] leading-4 text-amber-600">{ts("请先选择语音或音乐模型")}</span> : null}
+              <button type="button" onClick={() => void sendMessage()} disabled={busy || !prompt.trim() || !chatModelCode || customMediaBlocked} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary text-white shadow-md transition hover:bg-secondary/90 disabled:opacity-40 sm:h-12 sm:w-12" aria-label={t("发送")}>
                 {busy ? <Loader2 size={20} className="animate-spin" /> : <ArrowUp size={20} />}
               </button>
             </div>

@@ -9,6 +9,7 @@ import { AssetPagination } from "./AssetPagination";
 import type { SystemAssetPick } from "./SystemAssetLibraryDialog";
 import { filterReferenceCases, loadReferenceGalleryManifest, referenceImageURL, type ReferenceGalleryItem } from "./galleryReference";
 import { acceptTypeLabel, CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS } from "@/lib/retestDecisions";
+import { uploadTooLargeMessage } from "@/lib/clientIssueFixes";
 
 const SystemAssetLibraryDialog = dynamic(() => import("./SystemAssetLibraryDialog").then(module => module.SystemAssetLibraryDialog));
 
@@ -468,7 +469,7 @@ export function ChatTopTools({
   showAssets?: boolean;
   uploadVariant?: "button" | "card";
 }) {
-  const { t, td } = useI18n();
+  const { t, td, locale } = useI18n();
   const kindText = useCallback((k?: string) => {
     const v = (k || "").toLowerCase();
     if (v === "image") return t("asset.image");
@@ -796,6 +797,11 @@ export function ChatTopTools({
     try {
       const uploaded: { public_id: string; url: string; name: string }[] = [];
       for (const f of selected) {
+        const tooLarge = uploadTooLargeMessage(f.size, locale);
+        if (tooLarge) {
+          setAssetNotice({ type: "error", message: tooLarge });
+          continue;
+        }
         const r = await uploadAsset(f, { name: f.name, kind: inferAssetKind(f), asset_type: "prop" });
         uploaded.push({ public_id: r.public_id, url: r.url, name: f.name });
       }

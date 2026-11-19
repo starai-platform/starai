@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { RechargeModal } from "@/components/RechargeModal";
+import { withdrawalStatusLabel } from "@/lib/clientIssueFixes";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { CashTransaction, ReferralChild, ReferralSummary, Wallet, WalletTransaction, WithdrawalRequest } from "@starai/shared-types";
 
@@ -27,8 +28,10 @@ const METHOD_LABELS: Record<string, string> = {
   paypal: "PayPal",
 };
 
+const PAGE_SIZE = 20;
+
 export default function WalletPage() {
-  const { ts, td } = useI18n();
+  const { ts, td, locale } = useI18n();
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [summary, setSummary] = useState<ReferralSummary | null>(null);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
@@ -48,14 +51,35 @@ export default function WalletPage() {
   const [accountNo, setAccountNo] = useState("");
   const [bankName, setBankName] = useState("");
   const [message, setMessage] = useState("");
+  const [withdrawError, setWithdrawError] = useState("");
+  const [page, setPage] = useState(1);
+  const [totals, setTotals] = useState({ compute: 0, cash: 0, withdrawals: 0 });
 
-  const load = () => {
+  const load = (nextPage = page) => {
     api<Wallet>("/api/wallet").then(setWallet);
-    api<{ items: WalletTransaction[] }>("/api/wallet/transactions").then((r) => setTransactions(r.items || []));
-    api<{ items: CashTransaction[] }>("/api/wallet/cash-transactions").then((r) => setCashTransactions(r.items || []));
-    api<{ items: WithdrawalRequest[] }>("/api/wallet/withdrawals").then((r) => setWithdrawals(r.items || []));
+    api<{ items: WalletTransaction[]; total?: number }>(`/api/wallet/transactions?page=${nextPage}&page_size=${PAGE_SIZE}`).then((r) => {
+      setTransactions(r.items || []);
+      setTotals((current) => ({ ...current, compute: r.total || 0 }));
+    });
+    api<{ items: CashTransaction[]; total?: number }>(`/api/wallet/cash-transactions?page=${nextPage}&page_size=${PAGE_SIZE}`).then((r) => {
+      setCashTransactions(r.items || []);
+      setTotals((current) => ({ ...current, cash: r.total || 0 }));
+    });
+    api<{ items: WithdrawalRequest[]; total?: number }>(`/api/wallet/withdrawals?page=${nextPage}&page_size=${PAGE_SIZE}`).then((r) => {
+      setWithdrawals(r.items || []);
+      setTotals((current) => ({ ...current, withdrawals: r.total || 0 }));
+    });
     api<ReferralSummary>("/api/referrals/summary").then(setSummary).catch(() => setSummary(null));
   };
+
+  const pageReady = useRef(false);
+  useEffect(() => {
+    if (!pageReady.current) {
+      pageReady.current = true;
+      return;
+    }
+    load(page);
+  }, [page]);
 
   useEffect(() => {
     load();
@@ -114,10 +138,11 @@ export default function WalletPage() {
       setAccountNo("");
       setBankName("");
       setWithdrawOpen(false);
+      setWithdrawError("");
       setMessage(ts("提现申请已提交"));
       load();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : ts("提现申请提交失败"));
+      setWithdrawError(err instanceof Error ? err.message : ts("提现申请提交失败"));
     }
   };
 
@@ -158,7 +183,7 @@ export default function WalletPage() {
           <button onClick={() => setShowRecharge(true)} className="rounded-xl bg-primary px-5 py-2 text-sm font-semibold text-dark hover:bg-primary/90">
             {ts("充值算力")}
           </button>
-          <button onClick={() => setWithdrawOpen(true)} className="rounded-xl border border-gray-200 bg-white px-5 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">
+          <button onClick={() => { setWithdrawError(""); setWithdrawOpen(true); }} className="rounded-xl border border-gray-200 bg-white px-5 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">
             {ts("申请提现")}
           </button>
         </div>
@@ -204,7 +229,7 @@ export default function WalletPage() {
           ["cash", ts("现金流水")],
           ["withdrawals", ts("提现记录")],
         ].map(([key, label]) => (
-          <button key={key} onClick={() => setTab(key as Tab)} className={`rounded-xl px-4 py-2 text-sm font-medium transition ${tab === key ? "bg-gray-900 text-white" : "border border-gray-100 bg-white text-gray-500"}`}>
+          <button key={key} onClick={() => { setPage(1); setTab(key as Tab); }} className={`rounded-xl px-4 py-2 text-sm font-medium transition ${tab === key ? "bg-gray-900 text-white" : "border border-gray-100 bg-white text-gray-500"}`}>
             {label}
           </button>
         ))}
@@ -212,7 +237,8 @@ export default function WalletPage() {
 
       {tab === "compute" && <TransactionList items={transactions} />}
       {tab === "cash" && <TransactionList items={cashTransactions} cash />}
-      {tab === "withdrawals" && <WithdrawalList items={withdrawals} />}
+      {tab === "withdrawals" && <WithdrawalList items={withdrawals} locale={locale} />}
+      <ListPager page={page} total={tab === "compute" ? totals.compute : tab === "cash" ? totals.cash : totals.withdrawals} pageSize={PAGE_SIZE} onPage={(next) => { setPage(next); }} />
 
       {childrenOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 sm:p-4" onClick={() => setChildrenOpen(false)}>
@@ -289,7 +315,7 @@ export default function WalletPage() {
       )}
 
       {withdrawOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setWithdrawOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setWithdrawOpen(false); setWithdrawError(""); }}>
           <form onSubmit={submitWithdrawal} className="w-full max-w-md rounded-2xl bg-white p-6 text-gray-900 shadow-xl dark:border dark:border-white/10 dark:bg-gray-950 dark:text-gray-100" onClick={(e) => e.stopPropagation()}>
             <h3 className="mb-4 font-semibold">{ts("申请提现")}</h3>
             <div className="space-y-3">
@@ -303,10 +329,11 @@ export default function WalletPage() {
               <input value={accountName} onChange={(e) => setAccountName(e.target.value)} placeholder={ts("收款人姓名")} required className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-primary dark:border-white/10 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500" />
               <input value={accountNo} onChange={(e) => setAccountNo(e.target.value)} placeholder={ts("账号 / 手机号 / PayPal 邮箱")} required className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-primary dark:border-white/10 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500" />
               {method === "bank" && <input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder={ts("开户行")} className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-primary dark:border-white/10 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500" />}
+              {withdrawError && <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-500/10 dark:text-red-300">{withdrawError}</p>}
             </div>
             <div className="mt-5 flex gap-2">
               <button type="submit" className="flex-1 rounded-xl bg-primary py-2.5 text-sm font-semibold text-dark">{ts("提交")}</button>
-              <button type="button" onClick={() => setWithdrawOpen(false)} className="flex-1 rounded-xl border border-gray-200 py-2.5 text-sm text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-gray-200 dark:hover:bg-white/5">{ts("取消")}</button>
+              <button type="button" onClick={() => { setWithdrawOpen(false); setWithdrawError(""); }} className="flex-1 rounded-xl border border-gray-200 py-2.5 text-sm text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-gray-200 dark:hover:bg-white/5">{ts("取消")}</button>
             </div>
           </form>
         </div>
@@ -351,7 +378,19 @@ function TransactionList({ items, cash }: { items: WalletTransaction[]; cash?: b
   );
 }
 
-function WithdrawalList({ items }: { items: WithdrawalRequest[] }) {
+function ListPager({ page, total, pageSize, onPage }: { page: number; total: number; pageSize: number; onPage: (page: number) => void }) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (pages <= 1) return null;
+  return (
+    <div className="mt-3 flex items-center justify-end gap-2 text-sm">
+      <button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)} className="rounded-lg border px-3 py-1 disabled:opacity-40">上一页</button>
+      <span className="text-gray-500">{page} / {pages}</span>
+      <button type="button" disabled={page >= pages} onClick={() => onPage(page + 1)} className="rounded-lg border px-3 py-1 disabled:opacity-40">下一页</button>
+    </div>
+  );
+}
+
+function WithdrawalList({ items, locale }: { items: WithdrawalRequest[]; locale: string }) {
   const { ts } = useI18n();
   return (
     <div className="soft-card divide-y">
@@ -365,7 +404,7 @@ function WithdrawalList({ items }: { items: WithdrawalRequest[] }) {
               <div className="mt-0.5 text-xs text-gray-400">{new Date(w.created_at).toLocaleString("zh-CN", { hour12: false })}</div>
               {w.admin_note && <div className="mt-1 text-xs text-gray-500">{w.admin_note}</div>}
             </div>
-            <span className="rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-600">{w.status}</span>
+            <span className="whitespace-nowrap rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-600">{withdrawalStatusLabel(w.status, locale)}</span>
           </div>
         ))
       )}

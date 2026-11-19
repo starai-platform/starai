@@ -327,9 +327,7 @@ func (s *OpsService) ListApiTokens(ctx context.Context, userID int64) ([]ApiToke
 
 // CreateApiToken returns the plaintext token exactly once.
 func (s *OpsService) CreateApiToken(ctx context.Context, userID int64, name string) (string, *ApiTokenDTO, error) {
-	if name == "" {
-		name = "默认密钥"
-	}
+	name = resolveAPITokenName(name)
 	raw := randomToken(24)
 	token := "sk-starai-" + raw
 	prefix := token[:14]

@@ -472,6 +472,7 @@ const dictionary: Record<string, string> = {
     "common.noModels": "No models",
     "common.noAgents": "No agents",
     "common.notLoggedIn": "Not logged in",
+    "common.nicknameUnset": "No nickname",
     "common.online": "Online",
     "common.compute": "Compute credits",
     "common.recharge": "Recharge",

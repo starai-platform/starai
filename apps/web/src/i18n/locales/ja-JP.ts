@@ -450,6 +450,7 @@ const dictionary: Record<string, string> = {
     "common.noModels": "モデルがありません",
     "common.noAgents": "エージェントがありません",
     "common.notLoggedIn": "未ログイン",
+    "common.nicknameUnset": "ニックネーム未設定",
     "common.online": "オンライン",
     "common.compute": "計算クレジット",
     "common.recharge": "チャージ",

@@ -459,7 +459,7 @@ function ReferenceCard({ item, onOpen, onCopy, copied, taxonomyLabel, t }: { ite
   return (
     <article className="group overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_10px_30px_rgba(15,23,42,0.045)] transition duration-300 hover:-translate-y-1 hover:border-emerald-400/60 hover:shadow-[0_18px_44px_rgba(15,23,42,0.10)] dark:border-white/10 dark:bg-gray-900 dark:hover:border-emerald-300/40">
       <button type="button" onClick={onOpen} className="relative block aspect-[4/5] w-full overflow-hidden bg-gray-100 text-left dark:bg-white/5">
-        <Image src={referenceImageURL(item.image)} alt={item.imageAlt || item.title} fill sizes="(min-width: 1536px) 25vw, (min-width: 1280px) 33vw, (min-width: 640px) 50vw, 100vw" className="object-contain transition duration-500 group-hover:scale-[1.025]" />
+        <Image src={referenceImageURL(item.image)} alt={item.imageAlt || item.title} fill sizes="(min-width: 1536px) 25vw, (min-width: 1280px) 33vw, (min-width: 640px) 50vw, 100vw" className="object-cover transition duration-500 group-hover:scale-[1.025]" />
         <span className="absolute left-3 top-3 rounded-lg bg-gray-950/80 px-2 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">Case {item.id}</span>
         <span className="absolute inset-x-3 bottom-3 flex translate-y-2 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-gray-950/70 px-3 py-2 text-xs font-semibold text-white opacity-0 backdrop-blur-md transition duration-200 group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100"><Search size={14} />{t("gallery.viewDetails")}</span>
       </button>
@@ -487,11 +487,15 @@ function ReferenceCard({ item, onOpen, onCopy, copied, taxonomyLabel, t }: { ite
 function CommunityCard({ item, onOpen, featuredLabel, paidLabel, videoLabel }: { item: GalleryItem; onOpen: () => void; featuredLabel: string; paidLabel: string; videoLabel: string }) {
   return (
     <button type="button" onClick={onOpen} className="group mb-4 block w-full break-inside-avoid overflow-hidden rounded-2xl border border-gray-200 bg-white text-left shadow-[0_8px_24px_rgba(15,23,42,0.04)] transition hover:-translate-y-1 hover:border-emerald-400/50 hover:shadow-[0_16px_38px_rgba(15,23,42,0.09)] dark:border-white/10 dark:bg-gray-900">
-      <GalleryPreview item={item} videoLabel={videoLabel} />
-      <div className="p-3.5">
-        <div className="flex items-center gap-1.5">
+      <div className="relative">
+        <GalleryPreview item={item} videoLabel={videoLabel} />
+        <div className="absolute right-2 top-2 flex max-w-[70%] flex-col items-end gap-1">
           {item.is_featured && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-500/10 dark:text-amber-200">{featuredLabel}</span>}
           {item.is_paid && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-300/10 dark:text-emerald-200">{item.price || 0} {paidLabel}</span>}
+        </div>
+      </div>
+      <div className="p-3.5">
+        <div className="flex items-center gap-1.5">
           <span className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">{item.title || "Untitled"}</span>
         </div>
         <p className="mt-1.5 line-clamp-2 text-xs leading-5 text-gray-400">{item.prompt}</p>
@@ -538,7 +542,7 @@ function GalleryDetailModal({ detail, cloning, copied, onClose, onCopy, onUse, t
               <button type="button" onClick={onUse} disabled={cloning} className="inline-flex items-center justify-center gap-2 rounded-xl bg-gray-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 dark:bg-emerald-300 dark:text-gray-950 dark:hover:bg-emerald-200"><Sparkles size={17} />{cloning ? t("common.loading") : referenceItem ? t("gallery.usePrompt") : t("landing.tryNow")}</button>
             </div>
             {referenceItem?.githubUrl && <a href={referenceItem.githubUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 px-4 py-3 text-sm font-semibold text-gray-600 transition hover:bg-gray-50 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/10">{t("gallery.openSource")}<ExternalLink size={15} /></a>}
-            {communityItem?.is_paid && <p className="mt-3 text-center text-xs text-gray-500 dark:text-gray-400">{t("gallery.paidHint", { price: communityItem.price || 0 })}</p>}
+            {communityItem?.is_paid && <p className="mt-3 text-center text-xs font-semibold text-emerald-700 dark:text-emerald-200">{communityItem.price || 0} {t("common.compute")}</p>}
           </div>
         </div>
       </div>
@@ -554,9 +558,9 @@ function GalleryPreview({ item, detail = false, videoLabel }: { item: GalleryIte
   if (!mediaURL) return <div className="aspect-[4/3] bg-gray-100 dark:bg-white/5" />;
   if (isVideo) {
     return detail ? (
-      <video src={mediaURL} poster={poster && poster !== mediaURL ? poster : undefined} controls playsInline className="w-full bg-gray-950" />
+      <video src={mediaURL} poster={poster && poster !== mediaURL ? poster : undefined} controls playsInline className="max-h-[70dvh] w-full bg-gray-950 object-contain" />
     ) : (
-      <div className="relative aspect-video bg-gray-950">
+      <div className="relative aspect-[4/5] bg-gray-950">
         <video src={previewURL} poster={poster && poster !== mediaURL ? poster : undefined} muted playsInline preload="metadata" className="h-full w-full object-cover" />
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 to-transparent" />
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center"><span className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur"><Play size={18} fill="currentColor" /></span></div>
@@ -565,7 +569,7 @@ function GalleryPreview({ item, detail = false, videoLabel }: { item: GalleryIte
     );
   }
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={mediaURL} alt={item.title || ""} loading="lazy" decoding="async" className={`w-full object-cover ${detail ? "max-h-[86dvh]" : "transition duration-500 group-hover:scale-[1.025]"}`} />;
+  return <img src={mediaURL} alt={item.title || ""} loading="lazy" decoding="async" className={`w-full object-cover ${detail ? "max-h-[70dvh] object-contain" : "aspect-[4/5] transition duration-500 group-hover:scale-[1.025]"}`} />;
 }
 
 function GallerySkeleton() {

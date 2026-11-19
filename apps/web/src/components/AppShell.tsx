@@ -320,8 +320,6 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
     if (category === "all") return;
     if (!visibleModelCategories.some((cat) => cat.code === category)) {
       setCategory("all");
-      setActiveModelCode(undefined);
-      setActiveModel(null);
     }
   }, [category, visibleModelCategories]);
 
@@ -880,7 +878,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                 {user?.nickname?.[0] || "U"}
               </div>
               <div className="flex-1 min-w-0">
-                <div className="text-sm font-medium truncate">{user?.nickname || t("common.notLoggedIn")}</div>
+                <div className="text-sm font-medium truncate">{user ? (user.nickname?.trim() || t("common.nicknameUnset")) : t("common.notLoggedIn")}</div>
                 <div className="flex items-center gap-1 text-[10px] text-gray-400">
                   <span className="w-1.5 h-1.5 rounded-full bg-primary" />
                   {t("common.online")} · {wallet?.compute_balance?.toFixed(1) ?? "0"} {t("common.compute")}

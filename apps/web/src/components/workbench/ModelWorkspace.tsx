@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { clsx } from "clsx";
 import {
   ArrowUp,
+  Square,
   Bell,
   ChevronDown,
   Check,
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 import { api, apiCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
 import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, activeTaskStorageKey, mediaSubmitClearsInput, notificationWorkPath, openedHistoryPrompt, shouldConfirmNewTask, terminalTaskProgress, withSecondsSettlementNote } from "@/lib/retestDecisions";
+import { clampGenerationCount, imageCountLimit, uploadTooLargeMessage, webSearchLabel } from "@/lib/clientIssueFixes";
 import type { Model } from "@starai/shared-types";
 import {
   buildAudioTaskParams,
@@ -68,6 +70,7 @@ interface Message {
   role: "user" | "assistant";
   content: string;
   reasoning_content?: string;
+  attachments?: { name: string; url?: string }[];
 }
 
 type MultiModelResult = {
@@ -790,11 +793,12 @@ function InputToolbarMeta({
 }
 
 export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpenNav, onRecharge }: Props) {
-  const { t, td, ts } = useI18n();
+  const { t, td, ts, locale } = useI18n();
   const router = useRouter();
   const [prompt, setPrompt] = useState(initialPrompt || "");
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const chatAbortRef = useRef<AbortController | null>(null);
   const [chatError, setChatError] = useState("");
   const [mmMode, setMmMode] = useState(false);
   const [mmActiveTab, setMmActiveTab] = useState<"answer" | "summary">("answer");
@@ -1010,7 +1014,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const imageCountOptions = Array.isArray(imageRuntime.count_options)
     ? imageRuntime.count_options.map(Number).filter((value) => Number.isFinite(value) && value > 0)
     : undefined;
-  const imageCountMax = Math.max(1, Number(imageRuntime.count_max || 50));
+  const imageCountMax = imageCountLimit(model.code, Math.max(1, Number(imageRuntime.count_max || 50)));
   const configuredImageSizeTiers = Array.isArray(imageRuntime.supported_size_tiers) ? imageRuntime.supported_size_tiers : imageRuntime.supported_sizes;
   const imageSizeTiers = Array.isArray(configuredImageSizeTiers)
     ? configuredImageSizeTiers.filter((value): value is ImageSizeTier => ["1K", "2K", "4K"].includes(String(value)))
@@ -1154,7 +1158,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     setAudioSecondaryPrompt(String(defaults[secondaryKey] ?? ""));
     setAudioRef(null);
     if (isImage) {
-      setImageCount(Math.min(imageCountMax, Math.max(1, Number(defaults.count ?? defaults.n ?? 1) || 1)));
+      setImageCount(clampGenerationCount(Number(defaults.count ?? defaults.n ?? 1) || 1, imageCountMax).count);
       setImageSize(defaultImageSizeForConfig(model.runtime_rule, defaults));
       const defaultRatio = String(defaults.aspect_ratio || "1:1");
       setImageRatio(defaultRatio === "auto" && imageAllowsAutoRatio ? "auto" : normalizeRatio(defaultRatio));
@@ -1462,6 +1466,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       let restoredResults: MultiModelResult[] = [];
       let restoredSummary = "";
 
+      const snapshots: MultiCollabSnapshot[] = [];
       for (const m of raw) {
         if (m.role === "user") {
           displayMessages.push({ role: "user", content: m.content });
@@ -1470,16 +1475,21 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         if (m.role !== "assistant") continue;
         if (isMultiCollab) {
           const snap = parseMultiCollabSnapshot(m.content);
-          if (snap) {
-            restoredSummary = snap.summary;
-            restoredResults = snap.results;
-          } else if (m.content.trim()) {
-            // Legacy history: assistant content is plain summary text.
-            restoredSummary = m.content;
-          }
+          if (snap) snapshots.push(snap);
+          else if (m.content.trim()) snapshots.push({ type: "multi_collab", summary: m.content, results: [] });
           continue;
         }
         displayMessages.push({ role: "assistant", content: m.content, reasoning_content: m.reasoning_content });
+      }
+      if (isMultiCollab && snapshots.length > 1) {
+        for (const snap of snapshots.slice(0, -1)) {
+          displayMessages.push({ role: "assistant", content: snap.summary || snap.results.map((item) => item.content).filter(Boolean).join("\n") });
+        }
+      }
+      const latestSnapshot = snapshots[snapshots.length - 1];
+      if (latestSnapshot) {
+        restoredSummary = latestSnapshot.summary;
+        restoredResults = latestSnapshot.results;
       }
 
       setMessages(displayMessages);
@@ -1558,15 +1568,32 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   const handleChat = async () => {
     if (!prompt.trim() || streaming) return;
-    const userMsg: Message = { role: "user", content: prompt };
-    setMessages((prev) => [...prev, userMsg]);
+    const userMsg: Message = {
+      role: "user",
+      content: prompt,
+      attachments: bottom.files.map((file) => ({ name: file.name, url: file.url })),
+    };
+    const previousRound: Message | null = isMultiCollab && (mmSummary || mmResults.some((item) => item.content || item.error))
+      ? { role: "assistant", content: mmSummary || mmResults.map((item) => item.content || item.error?.message || "").filter(Boolean).join("\n") }
+      : null;
+    const history = previousRound ? [...messages, previousRound, userMsg] : [...messages, userMsg];
+    setMessages(history);
     setChatError("");
     setPrompt("");
     setStreaming(true);
-    setMmMode(false);
-    setMmResults([]);
-    setMmSummary("");
-    const newMessages = [...messages, userMsg];
+    if (isMultiCollab) {
+      setMmMode(true);
+      setMmActiveTab("answer");
+      setMmSummary("");
+      setMmResults(activeAnswerCodes.map((code) => ({ model_code: code, display_name: code, content: "" })));
+    } else {
+      setMmMode(false);
+      setMmResults([]);
+      setMmSummary("");
+    }
+    const newMessages = history;
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
     let assistantContent = "";
     let assistantReasoning = "";
     let receivedReply = false;
@@ -1580,6 +1607,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
           ...legacyAuthHeaders(),
         },
         credentials: "include",
+        signal: controller.signal,
         body: JSON.stringify({
           model_code: model.code,
           conversation_id: conversationId,
@@ -1604,7 +1632,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     },
                   ]
                 : []),
-              ...newMessages.map((m) => ({ role: m.role, content: m.content })),
+              ...newMessages.filter((m) => m.role !== "assistant" || !m.content.startsWith("[")).map((m) => ({ role: m.role, content: m.content })),
             ],
           params: {
             ...params,
@@ -1782,6 +1810,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         throw new Error(ts("模型没有返回内容，请检查模型配置或上游服务。"));
       }
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       const msg = err instanceof Error ? err.message : ts("对话失败");
       setChatError(msg);
       setMessages((prev) => {
@@ -1795,6 +1824,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         return updated;
       });
     } finally {
+      chatAbortRef.current = null;
       setStreaming(false);
     }
   };
@@ -1810,6 +1840,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     try {
       const next: RefImage[] = [];
       for (const f of Array.from(files).slice(0, maxRefImages - refImages.length)) {
+        const tooLarge = uploadTooLargeMessage(f.size, locale);
+        if (tooLarge) {
+          setComposerError(tooLarge);
+          continue;
+        }
         const asset = await uploadAsset(f, { name: f.name, kind: "image", asset_type: "prop" });
         next.push({ url: asset.url, name: asset.name || f.name, public_id: asset.public_id });
       }
@@ -2422,6 +2457,13 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     >
                       {msg.role === "user" ? (
                         <>
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div className="mb-2 flex flex-wrap gap-1">
+                              {msg.attachments.map((file) => (
+                                <span key={file.name} className="rounded-full bg-black/10 px-2 py-0.5 text-[11px]">{file.name}</span>
+                              ))}
+                            </div>
+                          )}
                           {msg.content}
                           <div className="mt-2 flex items-center justify-end">
                             <CopyOutputButton
@@ -2900,7 +2942,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </div>
             ) : (
               <div className="flex flex-col">
-                {maxRefImages > 0 && (
+                {maxRefImages > 0 && !!caps.vision && (
                   <div className="flex flex-wrap items-center gap-2 px-3 pt-3 sm:px-4">
                     {refImages.map((img, i) => <div key={img.url} className="relative h-14 w-14 overflow-hidden rounded-xl border border-gray-200">{/* eslint-disable-next-line @next/next/no-img-element */}<img loading="lazy" decoding="async" src={img.url} alt={img.name} className="h-full w-full object-cover" /><button type="button" onClick={() => setRefImages((prev) => prev.filter((_, idx) => idx !== i))} className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white"><X size={11} /></button></div>)}
                     {refImages.length < maxRefImages && <label className="flex h-14 min-w-20 shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-2 text-gray-400 transition hover:border-primary/40 hover:bg-primary/5 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-primary/10"><Plus size={17}/><span className="whitespace-nowrap text-[10px]">{uploading ? t("common.uploading") : t("common.reference")} {refImages.length}/{maxRefImages}</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" disabled={uploading} onChange={(e) => { handleUpload(e.target.files); e.target.value = ""; }} /></label>}
@@ -2962,7 +3004,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                             : "bg-gray-50 border-gray-200 text-gray-600 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
                         }`}
                       >
-                        Web search
+                        {webSearchLabel(locale)}
                       </button>
                     )}
                   </>
@@ -2971,7 +3013,12 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   <>
                     <ImageGenerationToolbar
                       count={imageCount}
-                      onCountChange={setImageCount}
+                      onCountChange={(value) => {
+                        const next = clampGenerationCount(value, imageCountMax);
+                        setImageCount(next.count);
+                        setParams((current) => ({ ...current, count: next.count, n: next.count }));
+                        if (next.clamped) setComposerError(locale.toLowerCase().startsWith("zh") ? `生成数量已调整为 ${next.count}` : `Count adjusted to ${next.count}`);
+                      }}
                       ratio={imageRatio}
                       onRatioChange={setImageRatio}
                       imageSize={imageSize}
@@ -3055,18 +3102,25 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   </span>
                 )}
               <button
-                onClick={submit}
+                onClick={() => {
+                  if (streaming && isChat) {
+                    chatAbortRef.current?.abort();
+                    return;
+                  }
+                  submit();
+                }}
                 disabled={
-                  streaming ||
-                  (isVideo
+                  (streaming && !isChat) ||
+                  (!streaming && (isVideo
                     ? videoConfig.prompt_required !== false && !prompt.trim()
                     : isAudio
                       ? audioConfig.prompt_required !== false && !prompt.trim()
-                      : !prompt.trim())
+                      : !prompt.trim()))
                 }
+                aria-label={streaming && isChat ? ts("停止") : ts("发送")}
                 className="w-9 h-9 rounded-full bg-secondary text-white flex items-center justify-center hover:bg-secondary/90 disabled:opacity-40 transition shadow-md shrink-0"
               >
-                <ArrowUp size={18} />
+                {streaming && isChat ? <Square size={14} /> : <ArrowUp size={18} />}
               </button>
               </div>
             </div>

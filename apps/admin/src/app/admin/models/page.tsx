@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
 import { adminApi, adminUploadFile } from "@/lib/api";
 import { AdminPagination } from "@/components/AdminPagination";
+import { CHAT_PRICE_ROWS, removeChatPriceValue, setChatBillingType, setChatCurrency, setChatPriceValue } from "@/lib/chat-price-rule";
 import { imageInterfaceType, withImageInterfaceType } from "@/lib/image-interface";
 import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedance, configureZexUploadProfile, clearMediaTemplateRuntime, clearTemplateConnection } from "@/lib/multimedia-templates";
 
@@ -5657,6 +5658,98 @@ export default function ModelsPage() {
               </div>
             ) : (
               <>
+                {form.category === "chat" && (
+                  <div className="mb-4 rounded-xl border border-cyan-200 bg-cyan-50/50 p-4">
+                    <div className="flex flex-wrap items-end gap-3">
+                      <label className="min-w-[180px] flex-1 text-xs text-gray-500">
+                        用户售价计费方式
+                        <select
+                          className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm"
+                          value={currentPriceRule.billing_type === "per_request" ? "per_request" : "per_token"}
+                          onChange={(event) => setForm((prev) => ({
+                            ...prev,
+                            price_rule: JSON.stringify(setChatBillingType(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, event.target.value as "per_token" | "per_request"), null, 2),
+                          }))}
+                        >
+                          <option value="per_token">按 Token</option>
+                          <option value="per_request">按次</option>
+                        </select>
+                      </label>
+                      <label className="w-28 text-xs text-gray-500">
+                        币种
+                        <input
+                          className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm"
+                          value={String(currentPriceRule.currency || "¥")}
+                          onChange={(event) => setForm((prev) => ({
+                            ...prev,
+                            price_rule: JSON.stringify(setChatCurrency(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, event.target.value), null, 2),
+                          }))}
+                        />
+                      </label>
+                    </div>
+                    {currentPriceRule.billing_type === "per_request" ? (
+                      <div className="mt-3 max-w-xs">
+                        <SeedancePriceInput
+                          label="每次算力"
+                          value={Number(currentPriceRule.unit_price ?? 0)}
+                          step={0.01}
+                          onChange={(value) => setForm((prev) => ({
+                            ...prev,
+                            price_rule: JSON.stringify(setChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, "unit_price", value), null, 2),
+                          }))}
+                        />
+                      </div>
+                    ) : (
+                      <div className="mt-3 space-y-2">
+                        {CHAT_PRICE_ROWS.filter((row) => !row.removable || Object.prototype.hasOwnProperty.call(currentPriceRule, row.key)).map((row) => (
+                          <div key={row.key} className="flex items-end gap-2">
+                            <div className="min-w-[220px] flex-1">
+                              <SeedancePriceInput
+                                label={row.label}
+                                value={Number(currentPriceRule[row.key] ?? 0)}
+                                step={0.01}
+                                onChange={(value) => setForm((prev) => ({
+                                  ...prev,
+                                  price_rule: JSON.stringify(setChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, row.key, value), null, 2),
+                                }))}
+                              />
+                            </div>
+                            {row.removable && (
+                              <button
+                                type="button"
+                                className="mb-0.5 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-red-600 hover:bg-red-50"
+                                onClick={() => setForm((prev) => ({
+                                  ...prev,
+                                  price_rule: JSON.stringify(removeChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, row.key), null, 2),
+                                }))}
+                              >
+                                删除
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {CHAT_PRICE_ROWS.filter((row) => row.removable && !Object.prototype.hasOwnProperty.call(currentPriceRule, row.key)).map((row) => (
+                            <button
+                              key={row.key}
+                              type="button"
+                              className="rounded-lg border border-cyan-200 bg-white px-3 py-1.5 text-xs text-cyan-700 hover:bg-cyan-50"
+                              onClick={() => setForm((prev) => ({
+                                ...prev,
+                                price_rule: JSON.stringify(setChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, row.key, 0), null, 2),
+                              }))}
+                            >
+                              添加{row.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <p className="mt-2 text-[11px] leading-5 text-gray-500">
+                      数字是每 100 万 Token 扣除的算力。输入和输出保留在表单里；缓存读取、缓存写入和附加费可以添加或删除。删掉缓存项后，这部分按输入价结算。币种只作标记，不改变扣费。
+                    </p>
+                  </div>
+                )}
                 <div className="text-xs text-gray-500 mb-3">保存到 runtime_rule.capabilities</div>
                 <div className="flex flex-wrap items-center gap-4">
                   <label className="flex items-center gap-2 text-sm">

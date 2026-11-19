@@ -472,8 +472,9 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 		return
 	}
 	// new-api copies metadata onto the Ark body and keeps every metadata.content
-	// item except text. Images stay on the images array; video, audio, portrait
-	// and draft tasks have to travel inside metadata.content.
+	// item except text. Seedance 2.0 accepts reference images on the images
+	// array. Seedance 2.5 classifies an image without role as a first frame, so
+	// those URLs move into metadata.content with role reference_image.
 	mode := strings.TrimSpace(fmt.Sprint(out["generation_mode"]))
 	if mode == "<nil>" {
 		mode = ""
@@ -495,7 +496,11 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 			"type": "draft_task", "draft_task": map[string]interface{}{"id": draftID},
 		})
 	} else if mode != "text" {
-		add("image", mediaURLList(out["reference_images"]))
+		imageURLs := mediaURLList(out["reference_images"])
+		if seedance25(modelName) {
+			imageURLs = append(imageURLs, mediaURLList(out["images"])...)
+		}
+		add("image", imageURLs)
 		if mode == "" || strings.Contains(mode, "video") {
 			add("video", mediaURLList(out["reference_videos"]))
 		}
@@ -546,6 +551,14 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 	for _, key := range []string{"generation_mode", "draft_task_id", "portrait_asset_id", "portrait_asset_type", "reference_images", "reference_videos", "reference_audios"} {
 		delete(out, key)
 	}
+	if seedance25(modelName) {
+		delete(out, "images")
+	}
+}
+
+func seedance25(modelName string) bool {
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	return strings.Contains(name, "seedance-2-5") || strings.Contains(name, "seedance-2.5")
 }
 
 func promoteSoraImageURL(out map[string]interface{}) {

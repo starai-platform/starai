@@ -958,9 +958,9 @@ func TestBuildUpstreamPayloadForwardsNewAPISeedanceMetadata(t *testing.T) {
 	got := BuildUpstreamVideoPayload("doubao-seedance-2-5-260628", "doubao-seedance-2-5-260628", rule, nil, map[string]interface{}{
 		"prompt": "综合素材", "generation_mode": "image_video_audio", "duration": 5, "ratio": "21:9",
 		"watermark": false, "return_last_frame": true, "priority": 3,
-		"reference_images": []interface{}{"https://example.com/a.jpg"},
-		"reference_videos": []interface{}{"https://example.com/a.mp4"},
-		"reference_audios": []interface{}{"https://example.com/a.mp3"},
+		"reference_images":  []interface{}{"https://example.com/a.jpg"},
+		"reference_videos":  []interface{}{"https://example.com/a.mp4"},
+		"reference_audios":  []interface{}{"https://example.com/a.mp3"},
 		"portrait_asset_id": "person", "portrait_asset_type": "image",
 	})
 	if got["prompt"] != "综合素材" || got["seconds"] != "5" || got["generation_mode"] != nil || got["reference_audios"] != nil {
@@ -973,9 +973,17 @@ func TestBuildUpstreamPayloadForwardsNewAPISeedanceMetadata(t *testing.T) {
 	if _, ok := metadata["duration"]; ok {
 		t.Fatalf("positive duration stayed in metadata: %#v", metadata)
 	}
+	if got["images"] != nil {
+		t.Fatalf("seedance 2.5 reference image stayed role-less: %#v", got["images"])
+	}
 	content, _ := metadata["content"].([]interface{})
-	if len(content) != 3 {
+	if len(content) != 4 {
 		t.Fatalf("content = %#v", content)
+	}
+	referenceImage, _ := content[0].(map[string]interface{})
+	referenceImageURL, _ := referenceImage["image_url"].(map[string]interface{})
+	if referenceImage["type"] != "image_url" || referenceImage["role"] != "reference_image" || referenceImageURL["url"] != "https://example.com/a.jpg" {
+		t.Fatalf("reference image = %#v", referenceImage)
 	}
 	smart := BuildUpstreamVideoPayload("doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128", rule, nil, map[string]interface{}{
 		"prompt": "智能时长", "generation_mode": "text", "duration": -1,

@@ -1,5 +1,4 @@
 export const NICKNAME_MAX_RUNES = 64;
-export const CHAT_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 
 const WITHDRAWAL_STATUS_ZH: Record<string, string> = {
   pending: "待审核",
@@ -56,12 +55,6 @@ export function clampGenerationCount(value: number, max: number) {
 
 export function webSearchLabel(locale: string) {
   return locale.toLowerCase().startsWith("zh") ? "联网搜索" : "Web search";
-}
-
-export function uploadTooLargeMessage(size: number, locale: string, max = CHAT_UPLOAD_MAX_BYTES) {
-  if (size <= max) return "";
-  const mb = Math.round(max / (1024 * 1024));
-  return locale.toLowerCase().startsWith("zh") ? `文件超过 ${mb} MB，请压缩后重试` : `File exceeds ${mb} MB`;
 }
 
 export function canSendCustomMedia(type: string, modelCode: string) {

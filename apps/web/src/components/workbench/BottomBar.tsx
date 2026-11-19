@@ -9,7 +9,6 @@ import { AssetPagination } from "./AssetPagination";
 import type { SystemAssetPick } from "./SystemAssetLibraryDialog";
 import { filterReferenceCases, loadReferenceGalleryManifest, referenceImageURL, type ReferenceGalleryItem } from "./galleryReference";
 import { acceptTypeLabel, CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS } from "@/lib/retestDecisions";
-import { uploadTooLargeMessage } from "@/lib/clientIssueFixes";
 
 const SystemAssetLibraryDialog = dynamic(() => import("./SystemAssetLibraryDialog").then(module => module.SystemAssetLibraryDialog));
 
@@ -469,7 +468,7 @@ export function ChatTopTools({
   showAssets?: boolean;
   uploadVariant?: "button" | "card";
 }) {
-  const { t, td, locale } = useI18n();
+  const { t, td } = useI18n();
   const kindText = useCallback((k?: string) => {
     const v = (k || "").toLowerCase();
     if (v === "image") return t("asset.image");
@@ -796,17 +795,18 @@ export function ChatTopTools({
     setUploading(true);
     try {
       const uploaded: { public_id: string; url: string; name: string }[] = [];
+      let failure = "";
       for (const f of selected) {
-        const tooLarge = uploadTooLargeMessage(f.size, locale);
-        if (tooLarge) {
-          setAssetNotice({ type: "error", message: tooLarge });
-          continue;
+        try {
+          const r = await uploadAsset(f, { name: f.name, kind: inferAssetKind(f), asset_type: "prop" });
+          uploaded.push({ public_id: r.public_id, url: r.url, name: f.name });
+        } catch (err) {
+          failure = err instanceof Error ? err.message : t("asset.uploadFailed");
         }
-        const r = await uploadAsset(f, { name: f.name, kind: inferAssetKind(f), asset_type: "prop" });
-        uploaded.push({ public_id: r.public_id, url: r.url, name: f.name });
       }
-      set({ files: [...value.files, ...uploaded] });
-      setAssetNotice({ type: "success", message: t("asset.uploadedAttachments", { count: uploaded.length }) });
+      if (uploaded.length) set({ files: [...value.files, ...uploaded] });
+      if (failure) setAssetNotice({ type: "error", message: failure });
+      else if (uploaded.length) setAssetNotice({ type: "success", message: t("asset.uploadedAttachments", { count: uploaded.length }) });
       if (assetOpen && assetTab === "mine") await loadAssets();
     } catch (err) {
       setAssetNotice({ type: "error", message: err instanceof Error ? err.message : t("asset.uploadFailed") });

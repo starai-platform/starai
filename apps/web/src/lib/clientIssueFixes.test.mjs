@@ -12,7 +12,6 @@ import {
   publishAlreadySent,
   resolveApiTokenName,
   samePassword,
-  uploadTooLargeMessage,
   webSearchLabel,
   withdrawalStatusLabel,
 } from "./clientIssueFixes.ts";
@@ -62,12 +61,6 @@ test("imageCountLimit_gptImage2_capsAt10", () => {
 test("webSearchLabel_chinese_usesLocalName", () => {
   assert.equal(webSearchLabel("zh-CN"), "联网搜索");
   assert.equal(webSearchLabel("en-US"), "Web search");
-});
-
-test("uploadTooLargeMessage_overLimit_usesLocale", () => {
-  assert.match(uploadTooLargeMessage(21 * 1024 * 1024, "zh-CN"), /20 MB/);
-  assert.equal(uploadTooLargeMessage(1024, "zh-CN"), "");
-  assert.match(uploadTooLargeMessage(21 * 1024 * 1024, "en-US"), /exceeds/);
 });
 
 test("canSendCustomMedia_missingSpeechModel_blocked", () => {

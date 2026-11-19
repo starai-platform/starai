@@ -18,7 +18,7 @@ import { AgentRichText } from "./AgentRichText";
 import { downloadAgentDocument, requestsAgentDocument } from "./agentDocumentExport";
 import { ChatTopTools, type BottomBarState } from "./BottomBar";
 import { CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel } from "@/lib/retestDecisions";
-import { appendSuggestion, canSendCustomMedia, uploadTooLargeMessage } from "@/lib/clientIssueFixes";
+import { appendSuggestion, canSendCustomMedia } from "@/lib/clientIssueFixes";
 import { AGENT_THEMES } from "./categoryMeta";
 import { finalWorkflowMedia, workflowMaterials, workflowOutputIssue, workflowSuccessMessage, updateWorkflowMessages, type TaskState, type WorkflowMessage } from "./creativeAgentWorkflow";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -406,7 +406,7 @@ export function CreativeAgentWorkspace({
   onRecharge?: () => void;
   walletBalance?: number;
 }) {
-  const { t, ts, locale } = useI18n();
+  const { t, ts } = useI18n();
   const { site_logo: siteLogo, site_name: siteName } = useSiteBranding();
   const [messages, setMessages] = useState<Message[]>([]);
   const user = useAuthStore((state) => state.user);
@@ -657,11 +657,7 @@ export function CreativeAgentWorkspace({
 
   const uploadFiles = async (files: FileList | null) => {
     if (!files?.length) return;
-    const selected = Array.from(files).slice(0, Math.max(0, 10 - bottom.files.length)).filter((file) => {
-      const tooLarge = uploadTooLargeMessage(file.size, locale);
-      if (tooLarge) setError(tooLarge);
-      return !tooLarge;
-    });
+    const selected = Array.from(files).slice(0, Math.max(0, 10 - bottom.files.length));
     if (!selected.length) return;
     setUploading(true);
     setError("");
@@ -677,8 +673,10 @@ export function CreativeAgentWorkspace({
         assetsChangedRef.current = true;
         setBottom((current) => ({ ...current, files: [...current.files, ...uploaded] }));
       }
-      const failed = results.length - uploaded.length;
-      if (failed > 0) setError(`${failed} 个素材上传失败，已保留其余 ${uploaded.length} 个成功素材`);
+      const rejected = results.find((result) => result.status === "rejected");
+      if (rejected && rejected.status === "rejected") {
+        setError(rejected.reason instanceof Error ? rejected.reason.message : t("素材上传失败"));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("素材上传失败"));
     } finally {

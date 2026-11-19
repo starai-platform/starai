@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { api, apiCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
 import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, activeTaskStorageKey, mediaSubmitClearsInput, notificationWorkPath, openedHistoryPrompt, shouldConfirmNewTask, terminalTaskProgress, withSecondsSettlementNote } from "@/lib/retestDecisions";
-import { clampGenerationCount, imageCountLimit, uploadTooLargeMessage, webSearchLabel } from "@/lib/clientIssueFixes";
+import { clampGenerationCount, imageCountLimit, webSearchLabel } from "@/lib/clientIssueFixes";
 import type { Model } from "@starai/shared-types";
 import {
   buildAudioTaskParams,
@@ -71,6 +71,7 @@ interface Message {
   content: string;
   reasoning_content?: string;
   attachments?: { name: string; url?: string }[];
+  multiRound?: MultiCollabSnapshot;
 }
 
 type MultiModelResult = {
@@ -120,6 +121,38 @@ function parseMultiCollabSnapshot(content: string): MultiCollabSnapshot | null {
     /* legacy plain-text assistant message */
   }
   return null;
+}
+
+function isImageAttachment(file: { name: string }) {
+  return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name);
+}
+
+function MessageAttachments({ files }: { files?: { name: string; url?: string }[] }) {
+  if (!files?.length) return null;
+  return (
+    <div className="mb-2 flex flex-wrap gap-1">
+      {files.map((file) => (
+        <span key={`${file.name}-${file.url || ""}`} className="inline-flex max-w-full items-center gap-1 rounded-full bg-black/10 px-2 py-0.5 text-[11px]">
+          {isImageAttachment(file) && file.url ? <img src={file.url} alt="" className="h-8 w-8 rounded object-cover" /> : null}
+          <span className="truncate">{file.name}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function PastMultiRound({ snapshot }: { snapshot: MultiCollabSnapshot }) {
+  return (
+    <div className="mb-4 rounded-2xl border border-gray-100 bg-gray-50 px-4 py-3 text-sm dark:border-white/10 dark:bg-white/5">
+      {snapshot.results.map((result) => (
+        <div key={result.model_code} className="mb-2">
+          <div className="text-xs font-semibold text-gray-500">{result.display_name || result.model_code}</div>
+          <div className="whitespace-pre-wrap text-gray-800 dark:text-gray-100">{result.error?.message || result.content}</div>
+        </div>
+      ))}
+      {snapshot.summary ? <div className="mt-2 border-t border-gray-200 pt-2 text-gray-700 dark:border-white/10 dark:text-gray-200">总结：{snapshot.summary}</div> : null}
+    </div>
+  );
 }
 
 type RefImage = { url: string; name: string; public_id?: string };
@@ -1466,30 +1499,27 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       let restoredResults: MultiModelResult[] = [];
       let restoredSummary = "";
 
-      const snapshots: MultiCollabSnapshot[] = [];
       for (const m of raw) {
         if (m.role === "user") {
           displayMessages.push({ role: "user", content: m.content });
           continue;
         }
         if (m.role !== "assistant") continue;
-        if (isMultiCollab) {
-          const snap = parseMultiCollabSnapshot(m.content);
-          if (snap) snapshots.push(snap);
-          else if (m.content.trim()) snapshots.push({ type: "multi_collab", summary: m.content, results: [] });
+        if (!isMultiCollab) {
+          displayMessages.push({ role: "assistant", content: m.content, reasoning_content: m.reasoning_content });
           continue;
         }
-        displayMessages.push({ role: "assistant", content: m.content, reasoning_content: m.reasoning_content });
+        const snap = parseMultiCollabSnapshot(m.content) || (m.content.trim() ? { type: "multi_collab" as const, summary: m.content, results: [] } : null);
+        if (snap) displayMessages.push({ role: "assistant", content: snap.summary, multiRound: snap });
       }
-      if (isMultiCollab && snapshots.length > 1) {
-        for (const snap of snapshots.slice(0, -1)) {
-          displayMessages.push({ role: "assistant", content: snap.summary || snap.results.map((item) => item.content).filter(Boolean).join("\n") });
+      if (isMultiCollab) {
+        const latestIndex = displayMessages.findLastIndex((item) => item.multiRound);
+        const latestSnapshot = latestIndex >= 0 ? displayMessages[latestIndex].multiRound : undefined;
+        if (latestSnapshot) {
+          restoredSummary = latestSnapshot.summary;
+          restoredResults = latestSnapshot.results;
+          displayMessages.splice(latestIndex, 1);
         }
-      }
-      const latestSnapshot = snapshots[snapshots.length - 1];
-      if (latestSnapshot) {
-        restoredSummary = latestSnapshot.summary;
-        restoredResults = latestSnapshot.results;
       }
 
       setMessages(displayMessages);
@@ -1574,7 +1604,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       attachments: bottom.files.map((file) => ({ name: file.name, url: file.url })),
     };
     const previousRound: Message | null = isMultiCollab && (mmSummary || mmResults.some((item) => item.content || item.error))
-      ? { role: "assistant", content: mmSummary || mmResults.map((item) => item.content || item.error?.message || "").filter(Boolean).join("\n") }
+      ? {
+          role: "assistant",
+          content: mmSummary || mmResults.map((item) => item.content || item.error?.message || "").filter(Boolean).join("\n"),
+          multiRound: { type: "multi_collab", summary: mmSummary, results: mmResults },
+        }
       : null;
     const history = previousRound ? [...messages, previousRound, userMsg] : [...messages, userMsg];
     setMessages(history);
@@ -1668,6 +1702,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         }
         throw new Error(json.error?.message || json.message || ts(UI_TEXT.requestFailed));
       }
+      setBottom((prev) => ({ ...prev, files: [], asset_ids: [] }));
 
       const body = res.body;
       setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
@@ -1839,16 +1874,17 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     setUploading(true);
     try {
       const next: RefImage[] = [];
+      let failure = "";
       for (const f of Array.from(files).slice(0, maxRefImages - refImages.length)) {
-        const tooLarge = uploadTooLargeMessage(f.size, locale);
-        if (tooLarge) {
-          setComposerError(tooLarge);
-          continue;
+        try {
+          const asset = await uploadAsset(f, { name: f.name, kind: "image", asset_type: "prop" });
+          next.push({ url: asset.url, name: asset.name || f.name, public_id: asset.public_id });
+        } catch (err) {
+          failure = err instanceof Error ? err.message : t("asset.uploadFailed");
         }
-        const asset = await uploadAsset(f, { name: f.name, kind: "image", asset_type: "prop" });
-        next.push({ url: asset.url, name: asset.name || f.name, public_id: asset.public_id });
       }
       setRefImages((prev) => [...prev, ...next].slice(0, maxRefImages));
+      if (failure) setComposerError(failure);
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : t("asset.uploadFailed"));
     } finally {
@@ -2345,11 +2381,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
           <div className="max-w-[980px] mx-auto space-y-4 py-4">
             {mmMode ? (
               <div className="soft-card p-4">
-                {messages
-                  .filter((msg) => msg.role === "user")
-                  .map((msg, i) => (
+                {messages.map((msg, i) => (
+                  msg.role === "user" ? (
                     <div key={`mm-user-${i}`} className="mb-4 flex justify-end">
                       <div className="max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed bg-primary text-dark whitespace-pre-wrap">
+                        <MessageAttachments files={msg.attachments} />
                         {msg.content}
                         <div className="mt-2 flex justify-end">
                           <CopyOutputButton
@@ -2360,7 +2396,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                         </div>
                       </div>
                     </div>
-                  ))}
+                  ) : msg.multiRound ? (
+                    <PastMultiRound key={`mm-round-${i}`} snapshot={msg.multiRound} />
+                  ) : null
+                ))}
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <button
@@ -2457,13 +2496,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     >
                       {msg.role === "user" ? (
                         <>
-                          {msg.attachments && msg.attachments.length > 0 && (
-                            <div className="mb-2 flex flex-wrap gap-1">
-                              {msg.attachments.map((file) => (
-                                <span key={file.name} className="rounded-full bg-black/10 px-2 py-0.5 text-[11px]">{file.name}</span>
-                              ))}
-                            </div>
-                          )}
+                          <MessageAttachments files={msg.attachments} />
                           {msg.content}
                           <div className="mt-2 flex items-center justify-end">
                             <CopyOutputButton

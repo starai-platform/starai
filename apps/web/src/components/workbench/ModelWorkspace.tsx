@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { api, apiCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
 import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, activeTaskStorageKey, mediaSubmitClearsInput, notificationWorkPath, openedHistoryPrompt, shouldConfirmNewTask, terminalTaskProgress, withSecondsSettlementNote } from "@/lib/retestDecisions";
-import { clampGenerationCount, imageCountLimit, webSearchLabel } from "@/lib/clientIssueFixes";
+import { chatAttachmentAccept, clampGenerationCount, imageCountLimit, isImageAttachment, modelAcceptsImages, webSearchLabel } from "@/lib/clientIssueFixes";
 import type { Model } from "@starai/shared-types";
 import {
   buildAudioTaskParams,
@@ -1029,7 +1029,15 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const modelDescription = td(`model.${model.code}.description`, model.description || t("workspace.defaultModelDesc"));
   const modelCategoryLabel = td(`modelCategory.${model.category}`, t(tag.labelKey), { category: model.category });
   const caps = (model.runtime_rule as any)?.capabilities || {};
+  const acceptsImages = modelAcceptsImages(caps);
   const capWebSearch = !!caps.web_search;
+  useEffect(() => {
+    if (!isChatSingle || acceptsImages) return;
+    setBottom((prev) => {
+      const files = prev.files.filter((file) => !isImageAttachment(file.name));
+      return files.length === prev.files.length ? prev : { ...prev, files };
+    });
+  }, [isChatSingle, acceptsImages]);
   const capDeepThink = !!caps.deep_think;
   const reasoningConfig = ((model.runtime_rule as any)?.reasoning || {}) as Record<string, unknown>;
   const rawMaxRefImages = (model.runtime_rule as any)?.image?.max_reference_images ?? (model.default_params as any)?.max_reference_images;
@@ -1598,10 +1606,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   const handleChat = async () => {
     if (!prompt.trim() || streaming) return;
+    const outgoingFiles = isChatSingle && !acceptsImages ? bottom.files.filter((file) => !isImageAttachment(file.name)) : bottom.files;
     const userMsg: Message = {
       role: "user",
       content: prompt,
-      attachments: bottom.files.map((file) => ({ name: file.name, url: file.url })),
+      attachments: outgoingFiles.map((file) => ({ name: file.name, url: file.url })),
     };
     const previousRound: Message | null = isMultiCollab && (mmSummary || mmResults.some((item) => item.content || item.error))
       ? {
@@ -1656,11 +1665,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     },
                   ]
                 : []),
-              ...(bottom.files?.length
+              ...(outgoingFiles.length
                 ? [
                     {
                       role: "system",
-                      content: `Uploaded attachment asset public_ids: ${bottom.files
+                      content: `Uploaded attachment asset public_ids: ${outgoingFiles
                         .map((f) => f.public_id)
                         .join(", ")}. Use these attachments as context when answering.`,
                     },
@@ -1687,7 +1696,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               ? { reasoning_budget: reasoningConfig.default_budget }
               : {}),
             asset_ids: bottom.asset_ids,
-            file_asset_ids: bottom.files.map((f) => f.public_id),
+            file_asset_ids: outgoingFiles.map((f) => f.public_id),
           },
           stream: true,
         }),
@@ -2831,7 +2840,8 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             {isChat ? (
               <div className="flex flex-col">
                 <div className="px-3 pt-3 sm:px-4">
-                  <ChatTopTools value={bottom} onChange={setBottom} showAssets={false} showRole={false} uploadVariant="card" />
+                  {isChatSingle && !acceptsImages && <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">{ts("当前模型不支持图片理解")}</p>}
+                  <ChatTopTools value={bottom} onChange={setBottom} showAssets={false} showRole={false} uploadVariant="card" accept={chatAttachmentAccept(!isChatSingle || acceptsImages)} blockImages={isChatSingle && !acceptsImages} imageBlockedMessage={ts("当前模型不支持图片理解")} />
                 </div>
                 <textarea
                   value={prompt}
@@ -2975,7 +2985,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </div>
             ) : (
               <div className="flex flex-col">
-                {maxRefImages > 0 && !!caps.vision && (
+                {maxRefImages > 0 && (
                   <div className="flex flex-wrap items-center gap-2 px-3 pt-3 sm:px-4">
                     {refImages.map((img, i) => <div key={img.url} className="relative h-14 w-14 overflow-hidden rounded-xl border border-gray-200">{/* eslint-disable-next-line @next/next/no-img-element */}<img loading="lazy" decoding="async" src={img.url} alt={img.name} className="h-full w-full object-cover" /><button type="button" onClick={() => setRefImages((prev) => prev.filter((_, idx) => idx !== i))} className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white"><X size={11} /></button></div>)}
                     {refImages.length < maxRefImages && <label className="flex h-14 min-w-20 shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-2 text-gray-400 transition hover:border-primary/40 hover:bg-primary/5 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-primary/10"><Plus size={17}/><span className="whitespace-nowrap text-[10px]">{uploading ? t("common.uploading") : t("common.reference")} {refImages.length}/{maxRefImages}</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" disabled={uploading} onChange={(e) => { handleUpload(e.target.files); e.target.value = ""; }} /></label>}

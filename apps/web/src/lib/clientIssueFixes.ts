@@ -57,6 +57,26 @@ export function webSearchLabel(locale: string) {
   return locale.toLowerCase().startsWith("zh") ? "联网搜索" : "Web search";
 }
 
+const IMAGE_ATTACHMENT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+
+export function modelAcceptsImages(capabilities: { vision?: boolean; image_input?: boolean; multimodal?: boolean } | null | undefined) {
+  const caps = capabilities || {};
+  if (typeof caps.vision === "boolean") return caps.vision;
+  if (typeof caps.image_input === "boolean") return caps.image_input;
+  if (typeof caps.multimodal === "boolean") return caps.multimodal;
+  return false;
+}
+
+export function chatAttachmentAccept(acceptsImages: boolean) {
+  const documents = "video/*,audio/*,.pdf,.doc,.docx,.txt,.md";
+  return acceptsImages ? `image/*,${documents}` : documents;
+}
+
+export function isImageAttachment(name: string, mimeType?: string) {
+  if ((mimeType || "").toLowerCase().startsWith("image/")) return true;
+  return IMAGE_ATTACHMENT.test(name || "");
+}
+
 export function canSendCustomMedia(type: string, modelCode: string) {
   if (type !== "speech" && type !== "music") return true;
   return modelCode.trim().length > 0;

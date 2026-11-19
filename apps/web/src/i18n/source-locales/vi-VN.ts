@@ -527,6 +527,7 @@ const sourceTranslations: Record<string, string> = {
   "模型服务返回了错误。": "Dịch vụ model đã trả về lỗi.",
   "模型没有返回内容，请检查模型配置或上游服务。": "Model không trả về nội dung. Vui lòng kiểm tra cấu hình model hoặc dịch vụ thượng nguồn.",
   "对话失败": "Trò chuyện thất bại",
+  "当前模型不支持图片理解": "Mô hình này không hỗ trợ hiểu hình ảnh",
   "个视频": "video"
 };
 

@@ -8,6 +8,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { AssetPagination } from "./AssetPagination";
 import type { SystemAssetPick } from "./SystemAssetLibraryDialog";
 import { filterReferenceCases, loadReferenceGalleryManifest, referenceImageURL, type ReferenceGalleryItem } from "./galleryReference";
+import { isImageAttachment } from "@/lib/clientIssueFixes";
 import { acceptTypeLabel, CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS } from "@/lib/retestDecisions";
 
 const SystemAssetLibraryDialog = dynamic(() => import("./SystemAssetLibraryDialog").then(module => module.SystemAssetLibraryDialog));
@@ -453,6 +454,9 @@ export function ChatTopTools({
   referenceAssetsOnly = false,
   showAssets = true,
   uploadVariant = "button",
+  accept = CHAT_FILE_ACCEPT,
+  blockImages = false,
+  imageBlockedMessage = "",
 }: {
   value: BottomBarState;
   onChange: (next: BottomBarState) => void;
@@ -467,6 +471,9 @@ export function ChatTopTools({
   referenceAssetsOnly?: boolean;
   showAssets?: boolean;
   uploadVariant?: "button" | "card";
+  accept?: string;
+  blockImages?: boolean;
+  imageBlockedMessage?: string;
 }) {
   const { t, td } = useI18n();
   const kindText = useCallback((k?: string) => {
@@ -797,6 +804,10 @@ export function ChatTopTools({
       const uploaded: { public_id: string; url: string; name: string }[] = [];
       let failure = "";
       for (const f of selected) {
+        if (blockImages && isImageAttachment(f.name, f.type)) {
+          failure = imageBlockedMessage || t("asset.uploadFailed");
+          continue;
+        }
         try {
           const r = await uploadAsset(f, { name: f.name, kind: inferAssetKind(f), asset_type: "prop" });
           uploaded.push({ public_id: r.public_id, url: r.url, name: f.name });
@@ -886,7 +897,7 @@ export function ChatTopTools({
             {uploadVariant === "card" ? <>
               <Plus size={17} />
               <span className="whitespace-nowrap text-[10px]">{uploading ? t("common.uploading") : t("common.upload")} {value.files.length}/10</span>
-              <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(CHAT_FILE_ACCEPT)}</span>
+              <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(accept)}</span>
             </> : <>
               <Upload size={16} className="text-gray-500 shrink-0" />
               <span className="hidden sm:inline whitespace-nowrap">{uploading ? t("common.uploading") : t("common.upload")}</span>
@@ -900,7 +911,7 @@ export function ChatTopTools({
             ref={fileRef}
             type="file"
             multiple
-            accept={CHAT_FILE_ACCEPT}
+            accept={accept}
             className="hidden"
             onChange={(e) => {
               onFiles(e.target.files);

@@ -12,6 +12,9 @@ import {
   publishAlreadySent,
   resolveApiTokenName,
   samePassword,
+  chatAttachmentAccept,
+  isImageAttachment,
+  modelAcceptsImages,
   webSearchLabel,
   withdrawalStatusLabel,
 } from "./clientIssueFixes.ts";
@@ -32,6 +35,20 @@ test("profileDisplayName_emptyNickname_isBlankForLoggedInUser", () => {
   assert.equal(profileDisplayName(true, "   "), "");
   assert.equal(profileDisplayName(true, "星"), "星");
   assert.equal(profileDisplayName(false, ""), "");
+});
+
+test("modelAcceptsImages_explicitVisionFalse_blocksAliases", () => {
+  assert.equal(modelAcceptsImages({ vision: false, image_input: true, multimodal: true }), false);
+  assert.equal(modelAcceptsImages({ image_input: true }), true);
+  assert.equal(modelAcceptsImages({}), false);
+});
+
+test("chatAttachmentAccept_withoutVision_dropsImages", () => {
+  assert.equal(chatAttachmentAccept(true).startsWith("image/*"), true);
+  assert.equal(chatAttachmentAccept(false).includes("image/*"), false);
+  assert.equal(isImageAttachment("photo.PNG", ""), true);
+  assert.equal(isImageAttachment("notes.txt", "text/plain"), false);
+  assert.equal(isImageAttachment("scan.bin", "image/png"), true);
 });
 
 test("samePassword_equalValues_rejected", () => {

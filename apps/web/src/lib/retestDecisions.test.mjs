@@ -88,7 +88,8 @@ test("retest wiring keeps the new decisions in the pages", () => {
   const agent = readFileSync(new URL("../components/workbench/CreativeAgentWorkspace.tsx", import.meta.url), "utf8");
   const works = readFileSync(new URL("../app/app/works/page.tsx", import.meta.url), "utf8");
   assert.match(bell, /notificationWorkPath\(n\.work_public_id\)/);
-  assert.match(bottom, /accept=\{CHAT_FILE_ACCEPT\}/);
+  assert.match(bottom, /accept = CHAT_FILE_ACCEPT/);
+  assert.match(bottom, /accept=\{accept\}/);
   assert.match(bottom, /acceptTypeLabel\(/);
   assert.match(bottom, /REFERENCE_UPLOAD_CARD_CLASS/);
   assert.match(agent, /accept=\{CHAT_FILE_ACCEPT\}/);

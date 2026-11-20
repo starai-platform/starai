@@ -471,10 +471,10 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "doubao-seedance-2") {
 		return
 	}
-	// new-api copies metadata onto the Ark body and keeps every metadata.content
-	// item except text. Seedance 2.0 accepts reference images on the images
-	// array. Seedance 2.5 classifies an image without role as a first frame, so
-	// those URLs move into metadata.content with role reference_image.
+	// new-api copies metadata onto the Ark body, then turns every top-level
+	// images entry into an image_url content item without a role. Ark rejects
+	// that for every Seedance 2.x model, so images, frames, video, and audio
+	// all move into metadata.content with an explicit role.
 	mode := strings.TrimSpace(fmt.Sprint(out["generation_mode"]))
 	if mode == "<nil>" {
 		mode = ""
@@ -484,9 +484,12 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 		draftID = ""
 	}
 	var content []interface{}
-	add := func(kind string, urls []string) {
+	add := func(kind, role string, urls []string) {
 		for _, mediaURL := range urls {
-			item := map[string]interface{}{"type": kind + "_url", "role": "reference_" + kind}
+			if mediaURL == "" {
+				continue
+			}
+			item := map[string]interface{}{"type": kind + "_url", "role": role}
 			item[kind+"_url"] = map[string]interface{}{"url": mediaURL}
 			content = append(content, item)
 		}
@@ -496,18 +499,22 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 			"type": "draft_task", "draft_task": map[string]interface{}{"id": draftID},
 		})
 	} else if mode != "text" {
-		imageURLs := mediaURLList(out["reference_images"])
-		if seedance25(modelName) {
-			imageURLs = append(imageURLs, mediaURLList(out["images"])...)
+		if mode == "first_frame" || mode == "first_last" {
+			add("image", "first_frame", mediaURLList(out["first_frame"]))
 		}
-		add("image", imageURLs)
-		if mode == "" || strings.Contains(mode, "video") {
-			add("video", mediaURLList(out["reference_videos"]))
+		// "last_frame" is its own mode. Matching only "first_last" drops the tail image.
+		if mode == "last_frame" || mode == "first_last" {
+			add("image", "last_frame", mediaURLList(out["last_frame"]))
 		}
-		if mode == "" || strings.Contains(mode, "audio") {
-			add("audio", mediaURLList(out["reference_audios"]))
+		add("image", "reference_image", append(mediaURLList(out["reference_images"]), mediaURLList(out["images"])...))
+		// "reference" means image, video, and audio. The name contains neither "video" nor "audio".
+		if mode == "" || mode == "reference" || strings.Contains(mode, "video") {
+			add("video", "reference_video", mediaURLList(out["reference_videos"]))
 		}
-		if mode == "" || strings.Contains(mode, "image") || strings.Contains(mode, "video") {
+		if mode == "" || mode == "reference" || strings.Contains(mode, "audio") {
+			add("audio", "reference_audio", mediaURLList(out["reference_audios"]))
+		}
+		if mode == "" || mode == "reference" || strings.Contains(mode, "image") || strings.Contains(mode, "video") {
 			portraitID := strings.TrimSpace(fmt.Sprint(out["portrait_asset_id"]))
 			if portraitID != "" && portraitID != "<nil>" {
 				if !strings.HasPrefix(portraitID, "asset://") {
@@ -517,7 +524,7 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 				if strings.EqualFold(strings.TrimSpace(fmt.Sprint(out["portrait_asset_type"])), "video") {
 					kind = "video"
 				}
-				add(kind, []string{portraitID})
+				add(kind, "reference_"+kind, []string{portraitID})
 			}
 		}
 	}
@@ -548,17 +555,9 @@ func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}
 	} else if _, ok := metadata["duration"]; ok {
 		out["metadata"] = metadata
 	}
-	for _, key := range []string{"generation_mode", "draft_task_id", "portrait_asset_id", "portrait_asset_type", "reference_images", "reference_videos", "reference_audios"} {
+	for _, key := range []string{"generation_mode", "draft_task_id", "portrait_asset_id", "portrait_asset_type", "reference_images", "reference_videos", "reference_audios", "images", "first_frame", "last_frame"} {
 		delete(out, key)
 	}
-	if seedance25(modelName) {
-		delete(out, "images")
-	}
-}
-
-func seedance25(modelName string) bool {
-	name := strings.ToLower(strings.TrimSpace(modelName))
-	return strings.Contains(name, "seedance-2-5") || strings.Contains(name, "seedance-2.5")
 }
 
 func promoteSoraImageURL(out map[string]interface{}) {

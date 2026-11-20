@@ -494,6 +494,7 @@ function UserDetailModal({ detail, levels, users, editOpen, setEditOpen, onClose
 }
 
 function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[]; onClose: () => void; onSaved: () => void }) {
+  const codeInputRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState<MemberLevel | null>(null);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -503,6 +504,8 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
   const [rewardTrigger, setRewardTrigger] = useState<"first_recharge" | "every_recharge">("first_recharge");
   const [isDefault, setIsDefault] = useState(false);
   const [enabled, setEnabled] = useState(true);
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const startEdit = (level?: MemberLevel) => {
     setEditing(level || null);
@@ -517,22 +520,52 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
   };
 
   const save = async () => {
-    await adminApi("/member-levels", {
-      method: "POST",
-      body: JSON.stringify({
-        code: code.trim(),
-        name: name.trim(),
-        referral_reward_amount: Number(amount),
-        referral_reward_account: account,
-        referral_reward_type: rewardType,
-        referral_reward_trigger: rewardTrigger,
-        is_default: isDefault,
-        is_enabled: enabled,
-        sort_order: editing?.sort_order || 0,
-      }),
-    });
-    startEdit();
-    onSaved();
+    if (!code.trim() || !name.trim()) {
+      setNotice("请填写等级代码和名称");
+      codeInputRef.current?.focus();
+      return;
+    }
+    const rewardAmount = Number(amount);
+    if (!Number.isFinite(rewardAmount) || rewardAmount < 0) {
+      setNotice("奖励金额不能小于 0");
+      return;
+    }
+    setSaving(true);
+    setNotice("");
+    try {
+      await adminApi("/member-levels", {
+        method: "POST",
+        body: JSON.stringify({
+          code: code.trim(),
+          name: name.trim(),
+          referral_reward_amount: rewardAmount,
+          referral_reward_account: account,
+          referral_reward_type: rewardType,
+          referral_reward_trigger: rewardTrigger,
+          is_default: isDefault,
+          is_enabled: enabled,
+          sort_order: editing?.sort_order || 0,
+        }),
+      });
+      const created = !editing;
+      startEdit();
+      setNotice(created ? "已新增等级" : "已保存");
+      onSaved();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const beginCreate = () => {
+    if (editing) {
+      startEdit();
+      setNotice("正在新增等级，填写后点新增");
+      window.setTimeout(() => codeInputRef.current?.focus(), 0);
+      return;
+    }
+    void save();
   };
 
   useEffect(() => {
@@ -543,11 +576,12 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <div className="max-h-[86vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-5 flex items-center justify-between">
-          <h3 className="font-semibold">会员等级管理</h3>
-          <button onClick={onClose} className="text-sm text-gray-400 hover:text-gray-600">关闭</button>
+          <h3 className="font-semibold">{editing ? `编辑 ${editing.name}` : "新增等级"}</h3>
+          <button type="button" onClick={onClose} className="text-sm text-gray-400 hover:text-gray-600">关闭</button>
         </div>
+        {notice ? <p className="mb-3 text-sm text-secondary">{notice}</p> : null}
         <div className="mb-5 grid gap-3 md:grid-cols-6">
-          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="等级代码 normal/gold" disabled={!!editing} className="rounded-xl border px-3 py-2 text-sm md:col-span-2 disabled:bg-gray-50" />
+          <input ref={codeInputRef} value={code} onChange={(e) => setCode(e.target.value)} placeholder="等级代码 normal/gold" disabled={!!editing} className="rounded-xl border px-3 py-2 text-sm md:col-span-2 disabled:bg-gray-50" />
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="等级名称" className="rounded-xl border px-3 py-2 text-sm md:col-span-2" />
           <select value={rewardType} onChange={(e) => setRewardType(e.target.value as typeof rewardType)} className="rounded-xl border px-3 py-2 text-sm">
             <option value="fixed">固定金额</option>
@@ -567,8 +601,8 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
           </select>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} /> 默认等级</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> 启用</label>
-          <button onClick={save} className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-dark md:col-span-2">保存等级</button>
-          <button onClick={() => startEdit()} className="rounded-xl border px-4 py-2 text-sm md:col-span-2">新增</button>
+          <button type="button" onClick={save} disabled={saving} className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-dark disabled:opacity-60 md:col-span-2">{saving ? "保存中..." : editing ? "保存修改" : "保存等级"}</button>
+          <button type="button" onClick={beginCreate} disabled={saving} className="rounded-xl border px-4 py-2 text-sm disabled:opacity-60 md:col-span-2">新增</button>
         </div>
         <div className="overflow-hidden rounded-xl border">
           <table className="w-full text-sm">

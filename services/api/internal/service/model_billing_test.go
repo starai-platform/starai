@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -153,6 +154,66 @@ func TestValidateAgentCostLimitRequiresConfirmation(t *testing.T) {
 	}
 	if err := validateAgentCostLimit(map[string]interface{}{"_agent_confirmation": "signed", "_agent_max_cost": 1.0}, 1.0); err != nil {
 		t.Fatalf("estimate at confirmed limit was rejected: %v", err)
+	}
+}
+
+func TestChatPriceConfigChargesTheConfiguredCompute(t *testing.T) {
+	const config = `{
+		"billing_type":"per_token",
+		"currency":"算力",
+		"input_price_per_m":2,
+		"output_price_per_m":8,
+		"cache_read_price_per_m":0.2,
+		"cache_write_price_per_m":2.5,
+		"surcharge_per_m":1
+	}`
+	rule := map[string]interface{}{}
+	if err := json.Unmarshal([]byte(config), &rule); err != nil {
+		t.Fatalf("parse price config: %v", err)
+	}
+	service := &ModelService{}
+	model := &ModelFull{ModelDTO: ModelDTO{Category: "chat", PriceRule: rule}}
+	got := service.EstimateCostWithTokenDetails(model, map[string]interface{}{}, 1_000_000, 500_000, 200_000, 100_000)
+	want := 700_000*2.0/1_000_000 + 200_000*0.2/1_000_000 + 100_000*2.5/1_000_000 + 500_000*8.0/1_000_000 + 1_500_000*1.0/1_000_000
+	if math.Abs(got-want) > 0.000000001 || math.Abs(want-7.19) > 0.000000001 {
+		t.Fatalf("configured charge = %.9f, want %.9f", got, want)
+	}
+
+	rule["currency"] = "¥"
+	yuan := service.EstimateCostWithTokenDetails(model, map[string]interface{}{}, 1_000_000, 500_000, 200_000, 100_000)
+	if math.Abs(yuan-got) > 0.000000001 {
+		t.Fatalf("currency changed the charge: 算力 %.9f, ¥ %.9f", got, yuan)
+	}
+
+	delete(rule, "cache_read_price_per_m")
+	delete(rule, "cache_write_price_per_m")
+	withoutCacheRates := service.EstimateCostWithTokenDetails(model, map[string]interface{}{}, 1_000_000, 500_000, 200_000, 100_000)
+	cacheFallback := 700_000*2.0/1_000_000 + 300_000*2.0/1_000_000 + 500_000*8.0/1_000_000 + 1_500_000*1.0/1_000_000
+	if math.Abs(withoutCacheRates-cacheFallback) > 0.000000001 {
+		t.Fatalf("missing cache rates cost %.9f, want input-price fallback %.9f", withoutCacheRates, cacheFallback)
+	}
+
+	perRequest := map[string]interface{}{}
+	if err := json.Unmarshal([]byte(`{"billing_type":"per_request","currency":"算力","unit_price":3,"input_price_per_m":2}`), &perRequest); err != nil {
+		t.Fatalf("parse per-request config: %v", err)
+	}
+	requestModel := &ModelFull{ModelDTO: ModelDTO{Category: "chat", PriceRule: perRequest}}
+	if got := service.EstimateCostWithTokenDetails(requestModel, map[string]interface{}{"count": float64(4)}, 1_000_000, 500_000, 0, 0); got != 3 {
+		t.Fatalf("per-request charge = %v, want configured 3", got)
+	}
+}
+
+func TestPerTokenPricePrefersPerMillionRateOverLegacyRate(t *testing.T) {
+	rule := map[string]interface{}{
+		"input_price":       float64(0.00001),
+		"input_price_per_m": float64(2),
+		"output_price":       float64(0.00003),
+		"output_price_per_m": float64(8),
+	}
+	got := tokenCostFromRule(rule, 50, 145, 0, 0)
+	want := 50*2.0/1_000_000 + 145*8.0/1_000_000
+	if math.Abs(got-want) > 0.000000001 {
+		t.Fatalf("cost = %.9f, want %.9f when both legacy and per-million rates exist", got, want)
 	}
 }
 

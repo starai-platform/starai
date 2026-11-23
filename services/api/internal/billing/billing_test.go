@@ -49,6 +49,16 @@ func TestSettlementNeverCreditsNegativeActualCost(t *testing.T) {
 	}
 }
 
+func TestSettlementDeductsConfiguredChatCost(t *testing.T) {
+	const balance = 100.0
+	const reserved = 2.0
+	const configuredCost = 7.19
+	nextBalance, frozen := settlementWalletValues(balance, reserved, reserved, configuredCost)
+	if math.Abs(nextBalance-(balance-configuredCost)) > 0.0000001 || frozen != 0 {
+		t.Fatalf("balance/frozen = %.6f/%.6f, want %.6f/0", nextBalance, frozen, balance-configuredCost)
+	}
+}
+
 func TestSettlementPreservesThousandthPrecision(t *testing.T) {
 	balance, frozen := settlementWalletValues(10, 0.001, 0.001, 0.001)
 	if math.Abs(balance-9.999) > 0.0000001 || math.Abs(frozen) > 0.0000001 {

@@ -33,10 +33,29 @@ export function resolveApiTokenName(name: string, locale: string) {
   return locale.toLowerCase().startsWith("zh") ? "默认密钥" : "Default key";
 }
 
-export function displayTokenCurrency(currency: string | undefined) {
+export function displayTokenCurrency(currency?: string) {
   const value = (currency || "").trim();
-  if (!value || value.toUpperCase() === "POINT") return "¥";
+  if (!value || value.toUpperCase() === "POINT" || value.toLowerCase() === "compute") return "算力";
+  if (value.toUpperCase() === "CNY") return "¥";
+  if (value.toUpperCase() === "USD") return "$";
   return value;
+}
+
+export function formatTokenAmount(currency: string | undefined, amount: string) {
+  const display = displayTokenCurrency(currency);
+  return display === "算力" ? `${amount} 算力` : `${display}${amount}`;
+}
+
+export function upstreamCostToCompute(
+  rate: number | null,
+  rule: { points_per_cny?: unknown; platform_multiplier?: unknown } | null | undefined,
+) {
+  if (rate === null || !Number.isFinite(rate)) return null;
+  const points = Number(rule?.points_per_cny);
+  const multiplier = Number(rule?.platform_multiplier);
+  const pointsFactor = Number.isFinite(points) && points > 0 ? points : 1;
+  const multiplierFactor = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
+  return rate * pointsFactor * multiplierFactor;
 }
 
 export function imageCountLimit(modelCode: string, configuredMax: number) {

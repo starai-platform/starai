@@ -5,6 +5,8 @@ import {
   canSendCustomMedia,
   clampGenerationCount,
   displayTokenCurrency,
+  formatTokenAmount,
+  upstreamCostToCompute,
   galleryStatusText,
   imageCountLimit,
   nicknameTooLong,
@@ -62,10 +64,25 @@ test("resolveApiTokenName_emptyEnglish_usesDefaultKey", () => {
   assert.equal(resolveApiTokenName(" 我的密钥 ", "en-US"), "我的密钥");
 });
 
-test("displayTokenCurrency_point_becomesYuan", () => {
-  assert.equal(displayTokenCurrency("POINT"), "¥");
+test("displayTokenCurrency_mapsDisplayUnits", () => {
+  assert.equal(displayTokenCurrency("POINT"), "算力");
   assert.equal(displayTokenCurrency("¥"), "¥");
   assert.equal(displayTokenCurrency("$"), "$");
+  assert.equal(displayTokenCurrency("CNY"), "¥");
+});
+
+test("formatTokenAmount_usesDisplayUnitOnly", () => {
+  assert.equal(formatTokenAmount("算力", "2.5000"), "2.5000 算力");
+  assert.equal(formatTokenAmount("¥", "2.5000"), "¥2.5000");
+  assert.equal(formatTokenAmount("POINT", "2.5000"), "2.5000 算力");
+  assert.equal(formatTokenAmount("$", "2.5000"), "$2.5000");
+  assert.equal(formatTokenAmount("", "2.5000"), "2.5000 算力");
+});
+
+test("upstreamCostToCompute_appliesPointsAndMultiplier", () => {
+  assert.equal(upstreamCostToCompute(28, { points_per_cny: 2, platform_multiplier: 1.5 }), 84);
+  assert.equal(upstreamCostToCompute(46, {}), 46);
+  assert.equal(upstreamCostToCompute(null, { points_per_cny: 2 }), null);
 });
 
 test("imageCountLimit_gptImage2_capsAt10", () => {

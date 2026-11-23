@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { Model } from "@starai/shared-types";
 import { ReferralShareButton } from "@/components/ReferralShareButton";
-import { displayTokenCurrency } from "@/lib/clientIssueFixes";
+import { formatTokenAmount, upstreamCostToCompute } from "@/lib/clientIssueFixes";
 import { useI18n } from "@/i18n/I18nProvider";
 
 function perM(r: Record<string, unknown>, key: string): number | null {
@@ -24,14 +24,14 @@ function priceText(m: Model, t: (key: string, vars?: Record<string, string | num
   if (!r) return "-";
   switch (r.billing_type) {
     case "per_token": {
-      const cur = displayTokenCurrency(typeof r.currency === "string" ? r.currency : "");
+      const currency = typeof r.currency === "string" ? r.currency : "";
       const parts: string[] = [];
       const input = perM(r, "input_price");
       const output = perM(r, "output_price");
       const cacheRead = perM(r, "cache_read_price");
-      if (input !== null) parts.push(t("pricing.inputPrice", { value: `${cur}${fmt(input)}` }));
-      if (output !== null) parts.push(t("pricing.outputPrice", { value: `${cur}${fmt(output)}` }));
-      if (cacheRead !== null) parts.push(t("pricing.cacheReadPrice", { value: `${cur}${fmt(cacheRead)}` }));
+      if (input !== null) parts.push(t("pricing.inputPrice", { value: formatTokenAmount(currency, fmt(input)) }));
+      if (output !== null) parts.push(t("pricing.outputPrice", { value: formatTokenAmount(currency, fmt(output)) }));
+      if (cacheRead !== null) parts.push(t("pricing.cacheReadPrice", { value: formatTokenAmount(currency, fmt(cacheRead)) }));
       return parts.length ? `${parts.join(" / ")} / 1M Tokens` : "-";
     }
     case "per_image":
@@ -45,9 +45,11 @@ function priceText(m: Model, t: (key: string, vars?: Record<string, string | num
         const rates = (r.rates_per_m_tokens ?? {}) as Record<string, Record<string, unknown>>;
         const pair = (resolution: string) => {
           const row = rates[resolution] || {};
-          return `${Number(row.without_video ?? 0)}/${Number(row.with_video ?? 0)}`;
+          const withoutVideo = upstreamCostToCompute(Number(row.without_video ?? 0), r);
+          const withVideo = upstreamCostToCompute(Number(row.with_video ?? 0), r);
+          return `${withoutVideo ?? 0}/${withVideo ?? 0}`;
         };
-        return `480/720p ${pair("720p")} · 1080p ${pair("1080p")} · 4K ${pair("4k")} 元 / 1M Tokens（无/有视频输入）`;
+        return `480/720p ${pair("720p")} · 1080p ${pair("1080p")} · 4K ${pair("4k")} 算力 / 1M Tokens（无/有视频输入）`;
       }
       return t("pricing.dynamicEstimate");
     }

@@ -169,30 +169,33 @@ test("Seedance reference uploads and asset picks share one mixed-media budget", 
     const modeTree = context.VideoUploadArea({ config, media, mode, onChange() {} });
     assert.equal(elements(modeTree).some(n => n.props?.role === "status"), mode !== "image" && mode !== "video", `${mode} shows the shared quota notice only for mixed materials`);
   }
+  const referenceEntry = (tree) => elements(tree).find(n => n.type === context.ReferenceContentEntry);
+  const expandReference = (tree) => elements(context.ReferenceContentEntry(referenceEntry(tree).props));
+  const imageInput = (tree) => expandReference(tree).find(n => n.type === "input" && String(n.props.accept || "").includes("image/png"));
   for (const mode of ["image", "image_audio", "image_video", "image_video_audio"]) {
     const empty = { first_frame: null, last_frame: null, reference_images: [], reference_videos: [], reference_audios: [] };
     const modeTree = context.VideoUploadArea({ config, media: empty, mode, onChange() {} });
-    const stack = elements(modeTree).find(n => n.type === context.ReferenceImageStack);
-    assert.equal(stack.props.max, 9, `${mode} must allow multiple reference images`);
-    const emptyStack = context.ReferenceImageStack(stack.props);
-    assert.equal(emptyStack.props.multiple, true, `${mode} enables batch selection on the first upload`);
-    const box = context.EmptyUploadBox(emptyStack.props);
-    assert.equal(elements(box).find(n => n.type === "input").props.multiple, true);
+    const entry = referenceEntry(modeTree);
+    assert.equal(elements(modeTree).filter(n => n.type === entry.type).length, 1, `${mode} has one reference-content entry`);
+    assert.equal(entry.props.imageMax, 9, `${mode} must allow multiple reference images`);
+    assert.equal(imageInput(modeTree).props.multiple, true, `${mode} enables batch selection on the first upload`);
+    assert.equal(elements(modeTree).some(n => n.type === context.EmptyUploadBox), false, `${mode} does not split image, video, and audio into separate boxes`);
   }
   const frame = context.FrameSlot({ label: "first", image: null, uploading: false, onUpload() {} });
   assert.equal(context.EmptyUploadBox(frame.props).props.children.find(n => n?.type === "input").props.multiple, undefined, "frame upload stays single-image");
   let updated;
   const tree = context.VideoUploadArea({ config, media, mode: "image_audio", onChange: next => { updated = next; } });
-  const imageStack = elements(tree).find(n => n.type === context.ReferenceImageStack);
-  assert.equal(imageStack.props.max, 6);
-  await imageStack.props.onUpload([{ name: "a" }, { name: "b" }, { name: "c" }]);
+  const entry = referenceEntry(tree);
+  assert.equal(entry.props.imageMax, 6);
+  const upload = (files) => imageInput(tree).props.onChange({ target: { files, value: "" } });
+  await upload([{ name: "a.png", type: "image/png" }, { name: "b.png", type: "image/png" }, { name: "c.png", type: "image/png" }]);
   assert.equal(uploads, 0, "reject excess batch before uploading assets");
   assert.equal(alerts.length, 1);
-  await imageStack.props.onUpload([{ name: "a" }, { name: "b" }]);
+  await upload([{ name: "a.png", type: "image/png" }, { name: "b.png", type: "image/png" }]);
   assert.equal(updated.reference_images.length + updated.reference_audios.length, 9);
   const fullTree = context.VideoUploadArea({ config, media: updated, mode: "image_audio", onChange() {} });
-  assert.equal(elements(fullTree).filter(n => n.type === context.EmptyUploadBox).length, 0, "no audio add slot when combined budget is full");
-  assert.equal(elements(fullTree).find(n => n.type === context.ReferenceImageStack).props.max, 6);
+  assert.equal(expandReference(fullTree).some(n => n.type === "input" && String(n.props.accept || "").includes("audio")), false, "no audio add slot when combined budget is full");
+  assert.equal(referenceEntry(fullTree).props.imageMax, 6);
   const toolbarSource = sourceFile("ModelWorkspace.tsx");
   const branch = findNode(toolbarSource, n => ts.isConditionalExpression(n) && n.condition.getText(toolbarSource) === "(isGatewayVideo || isAliyunMultimodal || isAliyunHappyHorse)");
   let current = media;
@@ -258,11 +261,15 @@ test("MiniMax material combinations hide inactive stale uploads and submit only 
     const media = {first_frame:item("first"),last_frame:item("last"),reference_images:[item("image")],reference_videos:[item("video")],reference_audios:[item("audio")]};
     for (const mode of ["text","image","video","audio","image_audio","image_video","video_audio","image_video_audio","reference"]) {
       const nodes = elements(ctx.VideoUploadArea({config:parseVideoRuntime(runtime),media,onChange(){},mode}));
+      const entry = nodes.find(n => n.type === ctx.ReferenceContentEntry);
+      const visibleNodes = entry ? elements(ctx.ReferenceContentEntry(entry.props)) : nodes;
       const payload = buildVideoTaskParams({generation_mode:mode},media,runtime);
       assert.equal(nodes.some(n=>n.type===ctx.FrameSlot),false);
+      const activeKinds = ["image", "video", "audio"].filter(kind => mode === "reference" || mode.split("_").includes(kind));
+      if (activeKinds.length) assert.equal(nodes.filter(n => n.type === ctx.ReferenceContentEntry).length, 1, `${key}/${mode} uses one reference-content entry`);
       for (const [kind,slot] of [["image","reference_images"],["video","reference_videos"],["audio","reference_audios"]]) {
-        const active = mode==="reference" || mode.split("_").includes(kind);
-        const visible = kind==="image" ? nodes.some(n=>n.type===ctx.ReferenceImageStack) : nodes.some(n=>n.type===ctx.FilledFileCard && n.props.kind===kind);
+        const active = activeKinds.includes(kind);
+        const visible = kind==="image" ? visibleNodes.some(n=>n.type===ctx.FilledImageCard) : visibleNodes.some(n=>n.type===ctx.FilledFileCard && n.props.kind===kind);
         assert.equal(visible,active,`${key}/${mode}/${kind}`);
         assert.equal(slot in payload,active);
       }

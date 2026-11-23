@@ -4,7 +4,9 @@ import { useState, type ReactNode } from "react";
 import { Clock, Grid3X3, Monitor, Music2, Settings2, Sparkles, Target, Wand2 } from "lucide-react";
 import {
   DEFAULT_VIDEO_COUNT_OPTIONS,
+  collapseReferenceModeOptions,
   enumLabel,
+  isReferenceMaterialMode,
   isTopPlacementField,
   schemaCountConfig,
   schemaFieldEntries,
@@ -252,23 +254,32 @@ function renderFieldControl(
     );
   }
 
-  const options = prop.enum || [];
+  const collapsed = key === (videoConfig?.mode_param || "generation_mode")
+    ? collapseReferenceModeOptions(videoConfig?.upload_profile, prop.enum || [])
+    : null;
+  if (collapsed?.hidden) return null;
+  const options = collapsed?.options || prop.enum || [];
   if (!options.length) return <SchemaForm schema={{ properties: { [key]: prop } }} values={{ [key]: value ?? prop.default ?? "" }} onChange={(next) => onChange(key, next[key])} />;
-  const activeLabel = optionLabel(t, ts, key, prop, value ?? prop.default ?? options[0]);
+  const selectedValue = collapsed && isReferenceMaterialMode(String(value ?? prop.default ?? "")) ? collapsed.displayMode : value;
+  const activeLabel = collapsed && String(selectedValue) === collapsed.displayMode
+    ? t("video.referenceGeneration")
+    : optionLabel(t, ts, key, prop, selectedValue ?? options[0]);
+  const menuTitle = collapsed ? t("video.outputMode") : fieldTitle(t, ts, key, prop);
+  const menuSubtitle = collapsed ? t("video.outputModeDesc") : fieldDesc(t, ts, key, prop);
 
   return (
     <MediaOptionMenu
       icon={iconFor(prop["x-icon"])}
       activeLabel={String(activeLabel)}
-      title={fieldTitle(t, ts, key, prop)}
-      subtitle={fieldDesc(t, ts, key, prop)}
+      title={menuTitle}
+      subtitle={menuSubtitle}
       tone={prop["x-highlight"] ? "yellow" : "white"}
       compactOnMobile
     >
       {(closeMenu) => (
         <div className="space-y-2">
           {options.map((opt) => {
-            const selected = String(value ?? "") === String(opt);
+            const selected = String(selectedValue ?? "") === String(opt);
             return (
               <MediaMenuOption
                 key={String(opt)}
@@ -278,7 +289,7 @@ function renderFieldControl(
                   closeMenu();
                 }}
               >
-                {optionLabel(t, ts, key, prop, opt)}
+                {collapsed && String(opt) === collapsed.displayMode ? t("video.referenceGeneration") : optionLabel(t, ts, key, prop, opt)}
               </MediaMenuOption>
             );
           })}

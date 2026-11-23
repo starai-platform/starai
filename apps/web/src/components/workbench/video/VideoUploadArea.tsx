@@ -245,6 +245,100 @@ function ReferenceImageStack({
   );
 }
 
+function ReferenceContentEntry({
+  showImages,
+  showVideos,
+  showAudios,
+  images,
+  videos,
+  audios,
+  imageMax,
+  videoMax,
+  audioMax,
+  imageUploads = [],
+  uploading,
+  references,
+  onUploadFiles,
+  onRemoveImage,
+  onRemoveVideo,
+  onRemoveAudio,
+  onRetryImage,
+  onDismissImage,
+}: {
+  showImages: boolean;
+  showVideos: boolean;
+  showAudios: boolean;
+  images: VideoMediaItem[];
+  videos: VideoMediaItem[];
+  audios: VideoMediaItem[];
+  imageMax: number;
+  videoMax: number;
+  audioMax: number;
+  imageUploads?: LocalReferenceUpload[];
+  uploading?: boolean;
+  references?: VideoPromptReference[];
+  onUploadFiles: (files: FileList | null) => void;
+  onRemoveImage: (index: number) => void;
+  onRemoveVideo: (index: number) => void;
+  onRemoveAudio: (index: number) => void;
+  onRetryImage?: (id: string) => void;
+  onDismissImage?: (id: string) => void;
+}) {
+  const { t, locale } = useI18n();
+  const language = typeof locale === "string" && locale ? locale : "zh-CN";
+  const badge = (url: string, kind: VideoPromptReference["kind"], occurrence: number) => {
+    const matches = references?.filter((item) => item.url === url && item.kind === kind);
+    const reference = matches?.[occurrence] || matches?.[0];
+    if (reference) return videoReferenceToken(reference, language).slice(1);
+    const name = kind === "image" ? "图片" : kind === "video" ? "视频" : "音频";
+    return language.startsWith("zh") ? `${name}${occurrence + 1}` : `${kind} ${occurrence + 1}`;
+  };
+  const hasRoom = (count: number, max: number) => !Number.isFinite(max) || count < max;
+  const pending = imageUploads.filter((item) => item.status !== "success");
+  const imageAvailable = showImages && hasRoom(images.length, imageMax);
+  const videoAvailable = showVideos && hasRoom(videos.length, videoMax);
+  const audioAvailable = showAudios && hasRoom(audios.length, audioMax);
+  const acceptsAny = imageAvailable || videoAvailable || audioAvailable;
+  const accept = [
+    imageAvailable ? IMAGE_ACCEPT : "",
+    videoAvailable ? VIDEO_ACCEPT : "",
+    audioAvailable ? AUDIO_ACCEPT : "",
+  ].filter(Boolean).join(",");
+
+  return (
+    <div className="flex min-w-0 items-start gap-2">
+      <label className={`flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-gray-200 bg-white text-gray-500 shadow-sm transition dark:border-white/10 dark:bg-white/5 dark:text-gray-300 ${acceptsAny && !uploading ? "cursor-pointer hover:border-primary/40 hover:bg-primary/5" : "cursor-not-allowed opacity-60"}`}>
+          <Plus size={18} />
+          <span className="px-1 text-center text-[10px] leading-tight">{t("video.referenceContent")}</span>
+          <input
+            type="file"
+            accept={accept}
+            multiple
+            className="sr-only"
+            disabled={!acceptsAny || uploading}
+            onChange={(event) => {
+              const pending = onUploadFiles(event.target.files);
+              event.target.value = "";
+              return pending;
+            }}
+          />
+      </label>
+      <div className="flex min-h-14 max-w-full flex-wrap items-center gap-1.5">
+        {showImages && images.map((image, index) => (
+          <FilledImageCard key={`${image.url}-${index}`} image={image} compact badge={badge(image.url, "image", images.slice(0, index).filter((item) => item.url === image.url).length)} onRemove={() => onRemoveImage(index)} />
+        ))}
+        {pending.map((record) => <ReferenceUploadCard key={record.id} record={record} onRetry={onRetryImage} onDismiss={onDismissImage} />)}
+        {showVideos && videos.map((item, index) => (
+          <FilledFileCard key={`${item.url}-${index}`} item={item} kind="video" badge={badge(item.url, "video", videos.slice(0, index).filter((previous) => previous.url === item.url).length)} onRemove={() => onRemoveVideo(index)} />
+        ))}
+        {showAudios && audios.map((item, index) => (
+          <FilledFileCard key={`${item.url}-${index}`} item={item} kind="audio" badge={badge(item.url, "audio", audios.slice(0, index).filter((previous) => previous.url === item.url).length)} onRemove={() => onRemoveAudio(index)} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function FrameSlot({
   label,
   image,
@@ -335,16 +429,16 @@ export function VideoUploadArea({
   };
 
   const uploadFiles = async (
-    files: FileList | null,
+    files: FileList | File[] | null,
     kind: "video" | "audio",
     current: VideoMediaItem[],
     max: number,
     apply: (items: VideoMediaItem[]) => void
-  ) => {
-    if (!files?.length) return;
+  ): Promise<VideoMediaItem[]> => {
+    if (!files?.length) return current;
     const room = Math.min(max - current.length, referenceBudget.remaining);
-    if (exceedsBudget(files.length, room)) return;
-    if (room <= 0) return;
+    if (exceedsBudget(files.length, room)) return current;
+    if (room <= 0) return current;
     setUploading(true);
     try {
       const next: VideoMediaItem[] = [];
@@ -358,9 +452,12 @@ export function VideoUploadArea({
           duration_seconds: durationSeconds,
         });
       }
-      apply([...current, ...next]);
+      const updated = [...current, ...next];
+      apply(updated);
+      return updated;
     } catch (err) {
       reportError(err instanceof Error ? err.message : t("asset.uploadFailed"));
+      return current;
     } finally {
       setUploading(false);
     }
@@ -399,12 +496,12 @@ export function VideoUploadArea({
 
   const uploadMany = async (files: FileList | File[] | null, max: number) => {
     const list = files ? Array.from(files as ArrayLike<File>) : [];
-    if (!list.length || !acceptsVideoReferenceImages(config, mode)) return;
+    if (!list.length || !acceptsVideoReferenceImages(config, mode)) return media.reference_images;
     const room = Math.min(max - media.reference_images.length, referenceBudget.remaining);
-    if (exceedsBudget(list.length, room)) return;
+    if (exceedsBudget(list.length, room)) return media.reference_images;
     if (room <= 0) {
       reportError(t("video.maxReferenceImages", { max }));
-      return;
+      return media.reference_images;
     }
     const opened = list.slice(0, Number.isFinite(room) ? room : list.length).map((file, index) => ({
       ...openReferenceUpload(`${file.name}-${file.size}-${file.lastModified}-${index}-${Date.now()}`, file.name),
@@ -417,6 +514,58 @@ export function VideoUploadArea({
       const settled = await commitReferenceFile(records, record, images);
       records = settled.records;
       images = settled.images;
+    }
+    return images;
+  };
+
+  const uploadReferenceFiles = async (files: FileList | null) => {
+    const list = files ? Array.from(files) : [];
+    if (!list.length) return;
+
+    const imageFiles: File[] = [];
+    const videoFiles: File[] = [];
+    const audioFiles: File[] = [];
+    for (const file of list) {
+      const type = String(file.type || "").toLowerCase();
+      const name = String(file.name || "").toLowerCase();
+      if (type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|tiff|heic|heif)$/.test(name)) imageFiles.push(file);
+      else if (type.startsWith("video/") || /\.(mp4|mov|webm)$/.test(name)) videoFiles.push(file);
+      else if (type.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg|flac)$/.test(name)) audioFiles.push(file);
+      else {
+        reportError(t("asset.supportedFileDesc"));
+        return;
+      }
+    }
+
+    const remaining = referenceBudget.remaining;
+    if (Number.isFinite(remaining) && list.length > remaining) {
+      reportError(t("video.materialRemaining", { remaining: Math.max(0, remaining) }));
+      return;
+    }
+    const imageRoom = imageMax - media.reference_images.length;
+    const videoRoom = referenceBudget.reference_videos - media.reference_videos.length;
+    const audioRoom = referenceBudget.reference_audios - media.reference_audios.length;
+    if (imageFiles.length > imageRoom || videoFiles.length > videoRoom || audioFiles.length > audioRoom) {
+      reportError(t("video.materialRemaining", { remaining: Math.max(0, remaining) }));
+      return;
+    }
+
+    let nextMedia = media;
+    const images = await uploadMany(imageFiles, imageMax);
+    nextMedia = { ...nextMedia, reference_images: images };
+    if (videoFiles.length) {
+      const videos = await uploadFiles(videoFiles, "video", nextMedia.reference_videos, referenceBudget.reference_videos, (items) => {
+        nextMedia = { ...nextMedia, reference_videos: items };
+        onChange(nextMedia);
+      });
+      nextMedia = { ...nextMedia, reference_videos: videos };
+    }
+    if (audioFiles.length) {
+      const audios = await uploadFiles(audioFiles, "audio", nextMedia.reference_audios, referenceBudget.reference_audios, (items) => {
+        nextMedia = { ...nextMedia, reference_audios: items };
+        onChange(nextMedia);
+      });
+      nextMedia = { ...nextMedia, reference_audios: audios };
     }
   };
 
@@ -453,6 +602,29 @@ export function VideoUploadArea({
       />
     );
   };
+
+  const renderReferenceContent = (showImages: boolean, showVideos: boolean, showAudios: boolean) => (
+    <ReferenceContentEntry
+      showImages={showImages}
+      showVideos={showVideos}
+      showAudios={showAudios}
+      images={media.reference_images}
+      videos={media.reference_videos}
+      audios={media.reference_audios}
+      imageMax={imageMax}
+      videoMax={referenceBudget.reference_videos}
+      audioMax={referenceBudget.reference_audios}
+      imageUploads={imageUploads}
+      uploading={uploading}
+      references={references}
+      onUploadFiles={uploadReferenceFiles}
+      onRemoveImage={removeRef}
+      onRemoveVideo={(index) => onChange({ ...media, reference_videos: media.reference_videos.filter((_, i) => i !== index) })}
+      onRemoveAudio={(index) => onChange({ ...media, reference_audios: media.reference_audios.filter((_, i) => i !== index) })}
+      onRetryImage={retryReferenceUpload}
+      onDismissImage={dismissReferenceUpload}
+    />
+  );
 
   if (profile === "veo_reference" || profile === "omni_reference") {
     const activeMode = mode || "text";
@@ -502,55 +674,7 @@ export function VideoUploadArea({
     return (
       <div className="flex min-h-14 w-fit max-w-full flex-wrap items-center gap-1.5">
         {budgetNotice}
-        {showImages && renderImageStack(true)}
-        {showImages && showVideos && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
-        {showVideos && <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1.5">
-          {media.reference_videos.map((item, index) => (
-            <FilledFileCard
-              key={`${item.url}-${index}`}
-              item={item}
-              kind="video" badge={referenceLabel(item.url, "video", media.reference_videos.slice(0, index).filter(previous => previous.url === item.url).length)}
-              onRemove={() => onChange({ ...media, reference_videos: media.reference_videos.filter((_, i) => i !== index) })}
-            />
-          ))}
-          {media.reference_videos.length < (referenceBudget.reference_videos) && (
-            <EmptyUploadBox
-              label={`${t("video.referenceVideo")} ${media.reference_videos.length}/${referenceBudget.reference_videos}`}
-              compact
-              accept={VIDEO_ACCEPT}
-              uploading={uploading}
-              onUpload={(files) =>
-                uploadFiles(files, "video", media.reference_videos, referenceBudget.reference_videos, (items) =>
-                  onChange({ ...media, reference_videos: items })
-                )
-              }
-            />
-          )}
-        </div>}
-        {(showImages || showVideos) && showAudios && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
-        {showAudios && <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1.5">
-          {media.reference_audios.map((item, index) => (
-            <FilledFileCard
-              key={`${item.url}-${index}`}
-              item={item}
-              kind="audio" badge={referenceLabel(item.url, "audio", media.reference_audios.slice(0, index).filter(previous => previous.url === item.url).length)}
-              onRemove={() => onChange({ ...media, reference_audios: media.reference_audios.filter((_, i) => i !== index) })}
-            />
-          ))}
-          {media.reference_audios.length < (referenceBudget.reference_audios) && (
-            <EmptyUploadBox
-              label={`${t("video.referenceAudio")} ${media.reference_audios.length}/${referenceBudget.reference_audios}`}
-              compact
-              accept={AUDIO_ACCEPT}
-              uploading={uploading}
-              onUpload={(files) =>
-                uploadFiles(files, "audio", media.reference_audios, referenceBudget.reference_audios, (items) =>
-                  onChange({ ...media, reference_audios: items })
-                )
-              }
-            />
-          )}
-        </div>}
+        {(showImages || showVideos || showAudios) && renderReferenceContent(showImages, showVideos, showAudios)}
       </div>
     );
   }
@@ -613,60 +737,7 @@ export function VideoUploadArea({
             )}
           </div>
         )}
-        {showPortrait && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
-        {showImages && renderImageStack(true)}
-        {showImages && (showVideos || showAudios) && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
-        {showVideos && (
-          <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1.5">
-            {media.reference_videos.map((item, index) => (
-              <FilledFileCard
-                key={`${item.url}-${index}`}
-                item={item}
-                kind="video" badge={referenceLabel(item.url, "video", media.reference_videos.slice(0, index).filter(previous => previous.url === item.url).length)}
-                onRemove={() => onChange({ ...media, reference_videos: media.reference_videos.filter((_, i) => i !== index) })}
-              />
-            ))}
-            {media.reference_videos.length < (referenceBudget.reference_videos) && (
-              <EmptyUploadBox
-                label={`${t("video.referenceVideo")} ${media.reference_videos.length}/${referenceBudget.reference_videos}`}
-                compact
-                accept={VIDEO_ACCEPT}
-                uploading={uploading}
-                onUpload={(files) =>
-                  uploadFiles(files, "video", media.reference_videos, referenceBudget.reference_videos, (items) =>
-                    onChange({ ...media, reference_videos: items })
-                  )
-                }
-              />
-            )}
-          </div>
-        )}
-        {showVideos && showAudios && <ArrowRight size={13} className="shrink-0 text-gray-300" />}
-        {showAudios && (
-          <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1.5">
-            {media.reference_audios.map((item, index) => (
-              <FilledFileCard
-                key={`${item.url}-${index}`}
-                item={item}
-                kind="audio" badge={referenceLabel(item.url, "audio", media.reference_audios.slice(0, index).filter(previous => previous.url === item.url).length)}
-                onRemove={() => onChange({ ...media, reference_audios: media.reference_audios.filter((_, i) => i !== index) })}
-              />
-            ))}
-            {media.reference_audios.length < (referenceBudget.reference_audios) && (
-              <EmptyUploadBox
-                label={`${t("video.referenceAudio")} ${media.reference_audios.length}/${referenceBudget.reference_audios}`}
-                compact
-                accept={AUDIO_ACCEPT}
-                uploading={uploading}
-                onUpload={(files) =>
-                  uploadFiles(files, "audio", media.reference_audios, referenceBudget.reference_audios, (items) =>
-                    onChange({ ...media, reference_audios: items })
-                  )
-                }
-              />
-            )}
-          </div>
-        )}
+        {(showImages || showVideos || showAudios) && renderReferenceContent(showImages, showVideos, showAudios)}
       </div>
       <SeedancePortraitDialog
         open={portraitLibraryOpen}

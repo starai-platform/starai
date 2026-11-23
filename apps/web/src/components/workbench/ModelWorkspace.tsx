@@ -31,6 +31,9 @@ import type { Model } from "@starai/shared-types";
 import {
   buildAudioTaskParams,
   buildVideoTaskParams,
+  collapseReferenceModeOptions,
+  inferSubmittedReferenceMode,
+  isReferenceMaterialMode,
   selectVideoTaskMedia,
   supportsVideoPromptReferences,
   videoPromptReferences,
@@ -1106,7 +1109,17 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     : videoConfig.upload_profile === "aliyun_happyhorse_reference" || videoConfig.upload_profile === "aliyun_happyhorse_edit"
       ? "reference"
       : "text";
-  const videoMaterialMode = String(isAliyunHappyHorse ? fixedHappyHorseMode : params[videoConfig.mode_param || "generation_mode"] || "text");
+  const materialModeKey = videoConfig.mode_param || "generation_mode";
+  const materialModeEnum = schemaProperties(workbenchInputSchema)[materialModeKey]?.enum || [];
+  const collapsedReferenceModes = collapseReferenceModeOptions(videoConfig.upload_profile, materialModeEnum);
+  const rawMaterialMode = String(isAliyunHappyHorse ? fixedHappyHorseMode : params[materialModeKey] || "text");
+  const videoMaterialMode = !isAliyunHappyHorse && collapsedReferenceModes && isReferenceMaterialMode(rawMaterialMode)
+    ? collapsedReferenceModes.displayMode
+    : rawMaterialMode;
+  const materialParams = useMemo(
+    () => String(params[materialModeKey] || "") === videoMaterialMode ? params : { ...params, [materialModeKey]: videoMaterialMode },
+    [params, materialModeKey, videoMaterialMode]
+  );
   const videoReferenceBudget = videoReferenceCapacity(videoConfig, videoMedia, videoMaterialMode);
   const veoFirstFrameAssets = useMemo(
     () => (videoMedia.first_frame ? [videoMedia.first_frame] : []),
@@ -1117,13 +1130,21 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     [videoMedia.last_frame]
   );
   const videoTaskMedia = useMemo(
-    () => selectVideoTaskMedia(params, isVeoFramePair ? { ...videoMedia, reference_images: [] } : videoMedia, model.runtime_rule),
-    [params, model.runtime_rule, isVeoFramePair, videoMedia]
+    () => selectVideoTaskMedia(materialParams, isVeoFramePair ? { ...videoMedia, reference_images: [] } : videoMedia, model.runtime_rule),
+    [materialParams, model.runtime_rule, isVeoFramePair, videoMedia]
   );
-  const videoRequestParams = useMemo(
-    () => normalizeSizeBasedVideoParams(params, model.runtime_rule),
-    [params, model.runtime_rule]
-  );
+  const videoRequestParams = useMemo(() => {
+    const normalized = { ...normalizeSizeBasedVideoParams(materialParams, model.runtime_rule) };
+    if (collapsedReferenceModes && isReferenceMaterialMode(String(normalized[materialModeKey] || ""))) {
+      normalized[materialModeKey] = inferSubmittedReferenceMode(
+        videoMedia.reference_images.length,
+        videoMedia.reference_videos.length,
+        videoMedia.reference_audios.length,
+        materialModeEnum,
+      );
+    }
+    return normalized;
+  }, [materialParams, model.runtime_rule, collapsedReferenceModes, materialModeKey, videoMedia, materialModeEnum]);
   const videoMentionsEnabled = isVideo && supportsVideoPromptReferences(model);
   const promptReferences = useMemo(() => videoMentionsEnabled ? videoPromptReferences(params, videoTaskMedia, model.runtime_rule) : [], [videoMentionsEnabled, params, videoTaskMedia, model.runtime_rule]);
   const referenceImageMode = isEnhancedVideoMaterial ? videoMaterialMode : undefined;

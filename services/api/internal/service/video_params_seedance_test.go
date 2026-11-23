@@ -61,6 +61,21 @@ func TestValidateSeedance2InputCombinations(t *testing.T) {
 			},
 			wantErr: "同时上传视频和音频",
 		},
+		{
+			name: "audio only",
+			params: map[string]interface{}{
+				"generation_mode":  "audio",
+				"reference_audios": []interface{}{"https://example.com/a.mp3"},
+			},
+		},
+		{
+			name: "image and audio",
+			params: map[string]interface{}{
+				"generation_mode":  "image_audio",
+				"reference_images": []interface{}{"https://example.com/a.jpg"},
+				"reference_audios": []interface{}{"https://example.com/a.mp3"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

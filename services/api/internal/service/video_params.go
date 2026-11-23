@@ -623,6 +623,10 @@ func validateVideoUpload(cfg videoRuntimeConfig, params map[string]interface{}) 
 			if videoCount < 1 {
 				return errors.New("当前组合至少需要 1 个参考视频")
 			}
+		case "audio":
+			if audioCount < 1 {
+				return errors.New("当前组合至少需要 1 个参考音频")
+			}
 		case "image_audio":
 			if refCount < 1 || audioCount < 1 {
 				return errors.New("图片+音频组合需要同时上传图片和音频")

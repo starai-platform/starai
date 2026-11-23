@@ -162,6 +162,42 @@ export function parseVideoRuntime(runtimeRule?: Record<string, unknown>): VideoR
 
 const FRAME_ONLY_PROFILES = new Set(["none", "first_frame", "veo_frame_pair", "aliyun_happyhorse_text", "aliyun_happyhorse_first_frame"]);
 const MODE_GATED_REFERENCE_PROFILES = new Set(["seedance_2", "minimax_h3", "gateway_reference", "aliyun_multimodal"]);
+const REFERENCE_MATERIAL_MODES = new Set([
+  "text", "image", "video", "audio",
+  "image_audio", "image_video", "video_audio", "image_video_audio", "reference",
+]);
+
+export function isReferenceMaterialMode(mode: string): boolean {
+  return REFERENCE_MATERIAL_MODES.has(mode);
+}
+
+/** One visible choice for every image/video/audio permutation. Frame and draft modes stay separate. */
+export function collapseReferenceModeOptions(profile: string | undefined, allowed: readonly unknown[]): { hidden: boolean; options: string[]; displayMode: string } | null {
+  if (!profile || !MODE_GATED_REFERENCE_PROFILES.has(profile)) return null;
+  const values = allowed.map((item) => String(item));
+  const reference = values.filter((item) => REFERENCE_MATERIAL_MODES.has(item));
+  if (reference.length <= 1) return null;
+  const displayMode = ["image_video_audio", "reference", "image_video", "image_audio", "video_audio", "image", "video", "audio", "text"].find((item) => reference.includes(item)) || reference[0];
+  const options = [displayMode, ...values.filter((item) => !REFERENCE_MATERIAL_MODES.has(item))];
+  return { hidden: options.length === 1, options, displayMode };
+}
+
+/** The gateway still receives a concrete combination. A wider mode would require media the user did not upload. */
+export function inferSubmittedReferenceMode(imageCount: number, videoCount: number, audioCount: number, allowed: readonly unknown[]): string {
+  const exact = imageCount > 0 && videoCount > 0 && audioCount > 0 ? "image_video_audio"
+    : imageCount > 0 && videoCount > 0 ? "image_video"
+    : imageCount > 0 && audioCount > 0 ? "image_audio"
+    : videoCount > 0 && audioCount > 0 ? "video_audio"
+    : imageCount > 0 ? "image"
+    : videoCount > 0 ? "video"
+    : audioCount > 0 ? "audio"
+    : "text";
+  const allow = new Set(allowed.map((item) => String(item)));
+  if (allow.has(exact)) return exact;
+  if (exact !== "text" && allow.has("reference")) return "reference";
+  if (exact === "text" && allow.has("reference")) return "reference";
+  return exact;
+}
 
 /** A model accepts reference images when its profile has an image entry. A stored max of 1 or 4 is not a refusal. */
 export function acceptsVideoReferenceImages(config: Pick<VideoRuntimeConfig, "upload_profile" | "max_reference_images">, mode?: string): boolean {

@@ -11,6 +11,7 @@ test("new-api seedance mini keeps prompt mapping and does not reset price or gat
   assert.equal(template.model, "doubao-seedance-2-0-mini-260615");
   assert.equal(template.runtime.upstream.adapter, "native_media");
   assert.equal(template.runtime.video.prompt_required, false);
+  assert.equal(template.runtime.video.upload_profile, "seedance_2");
   assert.equal(template.runtime.video.max_reference_images, 9);
   assert.equal(template.runtime.video.reference_videos.max, 3);
   assert.equal(template.runtime.video.reference_audios.max, 3);
@@ -50,6 +51,7 @@ test("new-api seedance mini keeps prompt mapping and does not reset price or gat
   assert.equal(version25.schema.properties.resolution.enum.includes("4k"), false);
   for (const key of ["newapi_seedance_2_fast", "newapi_seedance_2_standard", "newapi_seedance_2_5"]) {
     const item = MULTIMEDIA_TEMPLATES.find((entry) => entry.key === key);
+    assert.equal(item.runtime.video.upload_profile, "seedance_2");
     assert.equal(item.runtime.upstream.map.resolution, "metadata.resolution");
     assert.equal(item.runtime.upstream.response_map.media_url, "result_url");
     assert.equal(item.schema.properties.generation_mode.default, "image");

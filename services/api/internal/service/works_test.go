@@ -10,6 +10,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func TestGalleryPublishStatus_unknown_isNone(t *testing.T) {
+	if galleryPublishStatus("") != "none" || galleryPublishStatus("rejected") != "none" {
+		t.Fatal("unknown gallery status must be none")
+	}
+	if galleryPublishStatus("pending") != "pending" || galleryPublishStatus("approved") != "approved" {
+		t.Fatal("pending and approved must be kept")
+	}
+}
+
 func TestParseWorkRetentionDays(t *testing.T) {
 	tests := []struct {
 		name     string

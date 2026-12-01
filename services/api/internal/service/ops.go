@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -166,17 +167,22 @@ func (s *OpsService) DeleteAnnouncement(ctx context.Context, id int64) error {
 // ---------- Notifications ----------
 
 type NotificationDTO struct {
-	ID        int64  `json:"id"`
-	Title     string `json:"title"`
-	Content   string `json:"content"`
-	Type      string `json:"type"`
-	IsRead    bool   `json:"is_read"`
-	CreatedAt string `json:"created_at"`
+	ID            int64  `json:"id"`
+	Title         string `json:"title"`
+	Content       string `json:"content"`
+	Type          string `json:"type"`
+	IsRead        bool   `json:"is_read"`
+	CreatedAt     string `json:"created_at"`
+	WorkPublicID  string `json:"work_public_id,omitempty"`
+}
+
+func notificationWorkID(id string) string {
+	return strings.TrimSpace(id)
 }
 
 func (s *OpsService) ListNotifications(ctx context.Context, userID int64) ([]NotificationDTO, int, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT id, title, content, type, is_read, created_at
+		SELECT id, title, content, type, is_read, created_at, work_public_id
 		FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50`, userID)
 	if err != nil {
 		return nil, 0, err
@@ -186,10 +192,14 @@ func (s *OpsService) ListNotifications(ctx context.Context, userID int64) ([]Not
 	for rows.Next() {
 		var n NotificationDTO
 		var created time.Time
-		if err := rows.Scan(&n.ID, &n.Title, &n.Content, &n.Type, &n.IsRead, &created); err != nil {
+		var workID *string
+		if err := rows.Scan(&n.ID, &n.Title, &n.Content, &n.Type, &n.IsRead, &created, &workID); err != nil {
 			return nil, 0, err
 		}
 		n.CreatedAt = created.Format(time.RFC3339)
+		if workID != nil {
+			n.WorkPublicID = notificationWorkID(*workID)
+		}
 		items = append(items, n)
 	}
 	var unread int
@@ -317,9 +327,7 @@ func (s *OpsService) ListApiTokens(ctx context.Context, userID int64) ([]ApiToke
 
 // CreateApiToken returns the plaintext token exactly once.
 func (s *OpsService) CreateApiToken(ctx context.Context, userID int64, name string) (string, *ApiTokenDTO, error) {
-	if name == "" {
-		name = "默认密钥"
-	}
+	name = resolveAPITokenName(name)
 	raw := randomToken(24)
 	token := "sk-starai-" + raw
 	prefix := token[:14]

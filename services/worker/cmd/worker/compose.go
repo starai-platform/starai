@@ -170,7 +170,7 @@ func processComposeTask(ctx context.Context, pool *pgxpool.Pool, p ComposeTaskPa
 		VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8)`,
 		publicID, p.UserID, taskID, outputKind, "无限画布媒体合成", publicURL, meta, expires)
 	pool.Exec(ctx, `INSERT INTO task_events (task_id, event_type, payload) VALUES ($1,'completed',$2)`, taskID, outputJSON)
-	insertNotification(ctx, pool, p.UserID, "合成完成", fmt.Sprintf("您的媒体合成任务已完成，任务号：%s", p.TaskNo), "task")
+	insertNotification(ctx, pool, p.UserID, "合成完成", fmt.Sprintf("您的媒体合成任务已完成，任务号：%s", p.TaskNo), "task", publicID)
 	return nil
 }
 

@@ -27,9 +27,19 @@ type WorkDTO struct {
 	Title        *string                `json:"title,omitempty"`
 	Prompt       *string                `json:"prompt,omitempty"`
 	ThumbnailURL *string                `json:"thumbnail_url,omitempty"`
-	Metadata     map[string]interface{} `json:"metadata"`
-	ExpiresAt    *string                `json:"expires_at,omitempty"`
-	CreatedAt    string                 `json:"created_at"`
+	Metadata      map[string]interface{} `json:"metadata"`
+	GalleryStatus string                 `json:"gallery_status,omitempty"`
+	ExpiresAt     *string                `json:"expires_at,omitempty"`
+	CreatedAt     string                 `json:"created_at"`
+}
+
+func galleryPublishStatus(status string) string {
+	switch status {
+	case "pending", "approved":
+		return status
+	default:
+		return "none"
+	}
 }
 
 func (s *WorksService) List(ctx context.Context, userID int64, page, pageSize int) ([]WorkDTO, int, error) {
@@ -42,7 +52,8 @@ func (s *WorksService) List(ctx context.Context, userID int64, page, pageSize in
 	var total int
 	s.db.QueryRow(ctx, `SELECT COUNT(*) FROM works WHERE user_id=$1`, userID).Scan(&total)
 	rows, err := s.db.Query(ctx, `
-		SELECT w.public_id, w.type, w.title, w.prompt, w.thumbnail_url, w.metadata, COALESCE(t.output, '{}'::jsonb), w.expires_at, w.created_at
+		SELECT w.public_id, w.type, w.title, w.prompt, w.thumbnail_url, w.metadata, COALESCE(t.output, '{}'::jsonb), w.expires_at, w.created_at,
+		       COALESCE((SELECT gi.status FROM gallery_items gi WHERE gi.work_id = w.id ORDER BY gi.id DESC LIMIT 1), 'none')
 		FROM works w
 		LEFT JOIN tasks t ON t.id = w.task_id
 		WHERE w.user_id=$1 ORDER BY w.created_at DESC LIMIT $2 OFFSET $3`,
@@ -58,9 +69,11 @@ func (s *WorksService) List(ctx context.Context, userID int64, page, pageSize in
 		var taskOutput []byte
 		var created time.Time
 		var expires *time.Time
-		if err := rows.Scan(&w.PublicID, &w.Type, &w.Title, &w.Prompt, &w.ThumbnailURL, &meta, &taskOutput, &expires, &created); err != nil {
+		var galleryStatus string
+		if err := rows.Scan(&w.PublicID, &w.Type, &w.Title, &w.Prompt, &w.ThumbnailURL, &meta, &taskOutput, &expires, &created, &galleryStatus); err != nil {
 			return nil, 0, err
 		}
+		w.GalleryStatus = galleryPublishStatus(galleryStatus)
 		json.Unmarshal(meta, &w.Metadata)
 		w.Metadata = mergeWorkMetadata(w.Metadata, taskOutput)
 		w.CreatedAt = created.Format(time.RFC3339)
@@ -79,17 +92,20 @@ func (s *WorksService) Get(ctx context.Context, userID int64, publicID string) (
 	var taskOutput []byte
 	var created time.Time
 	var expires *time.Time
+	var galleryStatus string
 	err := s.db.QueryRow(ctx, `
-		SELECT w.public_id, w.type, w.title, w.prompt, w.thumbnail_url, w.metadata, COALESCE(t.output, '{}'::jsonb), w.expires_at, w.created_at
+		SELECT w.public_id, w.type, w.title, w.prompt, w.thumbnail_url, w.metadata, COALESCE(t.output, '{}'::jsonb), w.expires_at, w.created_at,
+		       COALESCE((SELECT gi.status FROM gallery_items gi WHERE gi.work_id = w.id ORDER BY gi.id DESC LIMIT 1), 'none')
 		FROM works w
 		LEFT JOIN tasks t ON t.id = w.task_id
 		WHERE w.public_id=$1 AND w.user_id=$2`, publicID, userID).Scan(
-		&w.PublicID, &w.Type, &w.Title, &w.Prompt, &w.ThumbnailURL, &meta, &taskOutput, &expires, &created)
+		&w.PublicID, &w.Type, &w.Title, &w.Prompt, &w.ThumbnailURL, &meta, &taskOutput, &expires, &created, &galleryStatus)
 	if err != nil {
 		return nil, err
 	}
 	json.Unmarshal(meta, &w.Metadata)
 	w.Metadata = mergeWorkMetadata(w.Metadata, taskOutput)
+	w.GalleryStatus = galleryPublishStatus(galleryStatus)
 	w.CreatedAt = created.Format(time.RFC3339)
 	if expires != nil {
 		es := expires.Format(time.RFC3339)

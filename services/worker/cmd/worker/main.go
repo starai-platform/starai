@@ -477,10 +477,7 @@ routeLoop:
 			if stored != "" {
 				videoURL = stored
 			}
-			itemThumb := strings.TrimSpace(item.Thumbnail)
-			if itemThumb == "" {
-				itemThumb = videoURL
-			}
+			itemThumb := workPoster(item.Thumbnail, videoURL)
 			video := map[string]string{"url": videoURL, "thumbnail": itemThumb}
 			if contentURL != "" && contentURL != videoURL {
 				video["upstream_content_url"] = contentURL
@@ -492,10 +489,7 @@ routeLoop:
 			return failTask(ctx, pool, p, "MODEL_PROVIDER_ERROR", "生成完成但未返回视频")
 		}
 		videoURL := videos[0]["url"]
-		thumbnail = videos[0]["thumbnail"]
-		if thumbnail == "" {
-			thumbnail = videoURL
-		}
+		thumbnail = workPoster(videos[0]["thumbnail"], videoURL)
 		out := map[string]interface{}{"video_url": videoURL, "videos": videos, "thumbnail": thumbnail, "upstream_task_id": upstreamID}
 		if contentURL := videos[0]["upstream_content_url"]; contentURL != "" {
 			out["upstream_content_url"] = contentURL
@@ -662,7 +656,7 @@ routeLoop:
 		workLabel = "作品"
 	}
 	insertNotification(ctx, pool, p.UserID, "生成完成",
-		fmt.Sprintf("您的%s任务已完成，任务号：%s", workLabel, p.TaskNo), "task")
+		fmt.Sprintf("您的%s任务已完成，任务号：%s", workLabel, p.TaskNo), "task", publicID)
 
 	log.Printf("Task %s completed", p.TaskNo)
 	return nil
@@ -4105,12 +4099,20 @@ func failTaskPermanently(ctx context.Context, pool *pgxpool.Pool, p ImageTaskPay
 		return fmt.Errorf("task %s release billing: %w", p.TaskNo, err)
 	}
 	insertNotification(ctx, pool, p.UserID, "生成失败",
-		fmt.Sprintf("%s，任务号：%s", msg, p.TaskNo), "task")
+		fmt.Sprintf("%s，任务号：%s", msg, p.TaskNo), "task", "")
 	log.Printf("Task %s failed permanently: %s", p.TaskNo, msg)
 	return nil
 }
 
-func insertNotification(ctx context.Context, pool *pgxpool.Pool, userID int64, title, content, typ string) {
+func notificationWorkID(id string) any {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+func insertNotification(ctx context.Context, pool *pgxpool.Pool, userID int64, title, content, typ, workPublicID string) {
 	if userID <= 0 || title == "" {
 		return
 	}
@@ -4118,8 +4120,8 @@ func insertNotification(ctx context.Context, pool *pgxpool.Pool, userID int64, t
 		typ = "system"
 	}
 	pool.Exec(ctx,
-		`INSERT INTO notifications (user_id, title, content, type) VALUES ($1,$2,$3,$4)`,
-		userID, title, content, typ)
+		`INSERT INTO notifications (user_id, title, content, type, work_public_id) VALUES ($1,$2,$3,$4,$5)`,
+		userID, title, content, typ, notificationWorkID(workPublicID))
 }
 
 func chargeBillingWithFinalize(ctx context.Context, pool *pgxpool.Pool, userID int64, freezeAmount, actualAmount float64, refType, refID, txType, remark string, finalize func(pgx.Tx) error) error {

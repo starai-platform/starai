@@ -1905,13 +1905,13 @@ export function AgentWorkspace({ code }: { code: string }) {
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_70%_10%,rgba(34,211,238,.22),transparent_28%),radial-gradient(circle_at_12%_84%,rgba(20,184,166,.16),transparent_22%)] dark:bg-[radial-gradient(circle_at_76%_10%,rgba(20,184,166,.2),transparent_28%),radial-gradient(circle_at_14%_82%,rgba(6,182,212,.12),transparent_22%)]" />
         </>
       )}
-      <div className="relative z-20 shrink-0 px-4 sm:px-6 py-3 flex items-center justify-between">
+      <div className="relative z-40 shrink-0 px-4 sm:px-6 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <button onClick={resetTask} className="h-9 px-3 rounded-xl bg-primary text-dark text-sm font-semibold flex items-center gap-1.5"><Plus size={15} />{t("common.newTask")}</button>
           <div className="relative">
             <button onClick={openHistory} className="h-9 px-3 rounded-xl bg-white border border-gray-100 text-gray-600 text-sm flex items-center gap-1.5 hover:bg-gray-50 transition dark:bg-white/5 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/10"><History size={15} />{t("common.history")}</button>
             {historyOpen && (
-              <div className="absolute left-0 mt-2 w-[320px] soft-card p-2 z-30 max-h-[60vh] overflow-y-auto">
+              <div className="fixed left-4 right-4 top-[108px] z-[60] max-h-[60vh] overflow-y-auto soft-card p-2 sm:absolute sm:left-0 sm:right-auto sm:top-auto sm:mt-2 sm:w-[320px]">
                 {historyItems.length === 0 ? <div className="text-center text-xs text-gray-400 py-6">{t("common.empty")}</div> : historyItems.map((h) => (
                   <button key={h.public_id} onClick={() => loadHistory(h.public_id)} className="w-full text-left px-3 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-white/5">
                     <div className="flex items-center justify-between gap-2">

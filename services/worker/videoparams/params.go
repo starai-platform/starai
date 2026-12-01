@@ -79,6 +79,10 @@ func BuildUpstreamVideoPayload(
 				upKey = mapped
 			}
 		}
+		// new-api 的视频请求把 seconds 定义成字符串，数字会在网关反序列化时被拒绝。
+		if key == "duration" && upKey == "seconds" {
+			val = fmt.Sprint(val)
+		}
 		if omitAutoValue(val) {
 			continue
 		}
@@ -87,6 +91,8 @@ func BuildUpstreamVideoPayload(
 			out["_preserve_video_params"] = true
 		}
 	}
+	// 用户选了 ratio 时，用它覆盖 orientation 的竖屏/横屏别名，避免 1:1、4:3 到不了上游。
+	applySubmittedRatio(out, upCfg, params)
 	out = ApplyUpstreamTransforms(out, runtimeRule, params)
 	if strings.EqualFold(upCfg.Adapter, "dola_seedance_30s") {
 		return buildDolaSeedancePayload(params)
@@ -157,6 +163,7 @@ func BuildUpstreamVideoPayload(
 	if strings.EqualFold(upCfg.Adapter, "native_media") || strings.EqualFold(upCfg.Adapter, "aliyun_wan_video") || strings.EqualFold(upCfg.Adapter, "zex_video") {
 		out["_native_media_payload"] = true
 	}
+	attachDoubaoSeedanceReferences(modelName, out)
 	return SanitizeUpstreamPayload(out, "")
 }
 
@@ -418,6 +425,28 @@ func isVeoVideoModel(v interface{}) bool {
 	return strings.Contains(model, "veo")
 }
 
+func applySubmittedRatio(out map[string]interface{}, upCfg upstreamConfig, params map[string]interface{}) {
+	if params == nil {
+		return
+	}
+	raw, ok := params["ratio"]
+	if !ok || raw == nil || omitAutoValue(raw) {
+		return
+	}
+	key := ""
+	if mapped := upCfg.Map["ratio"]; mapped != "" {
+		key = mapped
+	} else if mapped := upCfg.Map["orientation"]; mapped != "" {
+		key = mapped
+	} else if mapped := upCfg.Map["aspect_ratio"]; mapped != "" {
+		key = mapped
+	}
+	if key == "" {
+		return
+	}
+	setPayloadValue(out, key, normalizeUpstreamValue(raw))
+}
+
 func normalizeAspectRatioField(out map[string]interface{}) {
 	val, ok := out["aspect_ratio"]
 	if !ok {
@@ -435,6 +464,99 @@ func normalizeAspectRatioField(out map[string]interface{}) {
 		out["aspect_ratio"] = "16:9"
 	default:
 		out["aspect_ratio"] = strings.TrimSpace(fmt.Sprint(val))
+	}
+}
+
+func attachDoubaoSeedanceReferences(modelName string, out map[string]interface{}) {
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "doubao-seedance-2") {
+		return
+	}
+	// new-api copies metadata onto the Ark body, then turns every top-level
+	// images entry into an image_url content item without a role. Ark rejects
+	// that for every Seedance 2.x model, so images, frames, video, and audio
+	// all move into metadata.content with an explicit role.
+	mode := strings.TrimSpace(fmt.Sprint(out["generation_mode"]))
+	if mode == "<nil>" {
+		mode = ""
+	}
+	draftID := strings.TrimSpace(fmt.Sprint(out["draft_task_id"]))
+	if draftID == "<nil>" {
+		draftID = ""
+	}
+	var content []interface{}
+	add := func(kind, role string, urls []string) {
+		for _, mediaURL := range urls {
+			if mediaURL == "" {
+				continue
+			}
+			item := map[string]interface{}{"type": kind + "_url", "role": role}
+			item[kind+"_url"] = map[string]interface{}{"url": mediaURL}
+			content = append(content, item)
+		}
+	}
+	if mode == "draft_task" && draftID != "" {
+		content = append(content, map[string]interface{}{
+			"type": "draft_task", "draft_task": map[string]interface{}{"id": draftID},
+		})
+	} else if mode != "text" {
+		if mode == "first_frame" || mode == "first_last" {
+			add("image", "first_frame", mediaURLList(out["first_frame"]))
+		}
+		// "last_frame" is its own mode. Matching only "first_last" drops the tail image.
+		if mode == "last_frame" || mode == "first_last" {
+			add("image", "last_frame", mediaURLList(out["last_frame"]))
+		}
+		add("image", "reference_image", append(mediaURLList(out["reference_images"]), mediaURLList(out["images"])...))
+		// "reference" means image, video, and audio. The name contains neither "video" nor "audio".
+		if mode == "" || mode == "reference" || strings.Contains(mode, "video") {
+			add("video", "reference_video", mediaURLList(out["reference_videos"]))
+		}
+		if mode == "" || mode == "reference" || strings.Contains(mode, "audio") {
+			add("audio", "reference_audio", mediaURLList(out["reference_audios"]))
+		}
+		if mode == "" || mode == "reference" || strings.Contains(mode, "image") || strings.Contains(mode, "video") {
+			portraitID := strings.TrimSpace(fmt.Sprint(out["portrait_asset_id"]))
+			if portraitID != "" && portraitID != "<nil>" {
+				if !strings.HasPrefix(portraitID, "asset://") {
+					portraitID = "asset://" + portraitID
+				}
+				kind := "image"
+				if strings.EqualFold(strings.TrimSpace(fmt.Sprint(out["portrait_asset_type"])), "video") {
+					kind = "video"
+				}
+				add(kind, "reference_"+kind, []string{portraitID})
+			}
+		}
+	}
+	metadata, _ := out["metadata"].(map[string]interface{})
+	if metadata == nil {
+		metadata = map[string]interface{}{}
+	}
+	if raw, ok := metadata["duration"]; ok {
+		switch value := normalizeVideoDuration(raw).(type) {
+		case int:
+			if value > 0 {
+				out["seconds"] = strconv.Itoa(value)
+				delete(metadata, "duration")
+			}
+		case float64:
+			if value > 0 {
+				out["seconds"] = strconv.FormatFloat(value, 'f', -1, 64)
+				delete(metadata, "duration")
+			}
+		}
+	}
+	if len(content) > 0 {
+		if existing, ok := metadata["content"].([]interface{}); ok {
+			content = append(existing, content...)
+		}
+		metadata["content"] = content
+		out["metadata"] = metadata
+	} else if _, ok := metadata["duration"]; ok {
+		out["metadata"] = metadata
+	}
+	for _, key := range []string{"generation_mode", "draft_task_id", "portrait_asset_id", "portrait_asset_type", "reference_images", "reference_videos", "reference_audios", "images", "first_frame", "last_frame"} {
+		delete(out, key)
 	}
 }
 

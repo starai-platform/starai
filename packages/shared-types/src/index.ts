@@ -147,6 +147,7 @@ export interface Work {
   prompt?: string;
   thumbnail_url?: string;
   metadata: Record<string, unknown>;
+  gallery_status?: string;
   expires_at?: string;
   created_at: string;
 }

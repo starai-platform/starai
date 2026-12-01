@@ -527,6 +527,7 @@ const sourceTranslations: Record<string, string> = {
   "模型服务返回了错误。": "The model service returned an error.",
   "模型没有返回内容，请检查模型配置或上游服务。": "The model returned no content. Check the model configuration or upstream service.",
   "对话失败": "Chat failed",
+  "当前模型不支持图片理解": "This model does not support image understanding",
   "个视频": "videos"
 };
 

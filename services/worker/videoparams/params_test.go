@@ -289,6 +289,130 @@ func TestBuildAliyunHappyHorseI2VUsesFirstFrame(t *testing.T) {
 	}
 }
 
+func TestSubmittedRatioOverridesOrientationAlias(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "orientation", "reference_images"},
+			"map":     map[string]interface{}{"orientation": "aspect_ratio"},
+		},
+	}
+	for _, ratio := range []string{"1:1", "16:9", "9:16", "4:3", "3:4"} {
+		got := BuildUpstreamVideoPayload("video", "video-model", rule, nil, map[string]interface{}{
+			"prompt":           "city",
+			"orientation":      "portrait",
+			"ratio":            ratio,
+			"duration":         "10s",
+			"reference_images": []interface{}{"https://example.com/a.png"},
+		})
+		if got["aspect_ratio"] != ratio {
+			t.Fatalf("aspect_ratio = %#v, want %s; payload=%#v", got["aspect_ratio"], ratio, got)
+		}
+		if got["duration"] != float64(10) {
+			t.Fatalf("duration = %#v, want 10", got["duration"])
+		}
+		if got["image_url"] != "https://example.com/a.png" {
+			t.Fatalf("image_url = %#v", got["image_url"])
+		}
+	}
+}
+
+func TestSubmittedRatioUsesExplicitMap(t *testing.T) {
+	got := BuildUpstreamVideoPayload("video", "video-model", map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "ratio"},
+			"map":     map[string]interface{}{"ratio": "metadata.ratio"},
+		},
+	}, nil, map[string]interface{}{
+		"prompt":   "city",
+		"ratio":    "4:3",
+		"duration": float64(5),
+	})
+	metadata, _ := got["metadata"].(map[string]interface{})
+	if metadata["ratio"] != "4:3" {
+		t.Fatalf("metadata.ratio = %#v, payload=%#v", metadata["ratio"], got)
+	}
+	if got["duration"] != float64(5) {
+		t.Fatalf("duration = %#v, want 5", got["duration"])
+	}
+}
+
+func TestCorrectedSeedanceRecordKeepsCatalogRatioAndDuration(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"count", "duration", "ratio", "reference_images"},
+			"map":     map[string]interface{}{"count": "n", "ratio": "aspect_ratio", "duration": "seconds"},
+		},
+	}
+	for _, duration := range []interface{}{float64(4), float64(5), float64(10), float64(15)} {
+		got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", rule, nil, map[string]interface{}{
+			"prompt":   "city",
+			"ratio":    "9:16",
+			"duration": duration,
+		})
+		if got["aspect_ratio"] != "9:16" {
+			t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
+		}
+		want := strconv.FormatFloat(duration.(float64), 'f', -1, 64)
+		if got["seconds"] != want || got["duration"] != nil {
+			t.Fatalf("seconds = %#v, duration = %#v, want %s", got["seconds"], got["duration"], want)
+		}
+	}
+}
+
+func TestDoubaoSeedanceKeepsEveryReferenceImage(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"reference_images", "resolution"},
+			"map":     map[string]interface{}{"resolution": "metadata.resolution"},
+		},
+	}
+	got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", rule, nil, map[string]interface{}{
+		"prompt":           "city",
+		"resolution":       "720p",
+		"reference_images": []interface{}{"https://cdn.example/a.png", "https://cdn.example/b.png"},
+	})
+	if _, ok := got["image_url"]; ok {
+		t.Fatalf("collapsed image_url = %#v", got["image_url"])
+	}
+	metadata, _ := got["metadata"].(map[string]interface{})
+	content, _ := metadata["content"].([]interface{})
+	if len(content) != 2 || metadata["resolution"] != "720p" {
+		t.Fatalf("metadata = %#v", metadata)
+	}
+	first, _ := content[0].(map[string]interface{})
+	if first["role"] != "reference_image" {
+		t.Fatalf("first reference = %#v", first)
+	}
+}
+
+func TestSeedanceResolutionAndAudioReachMetadata(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "ratio", "resolution", "generate_audio"},
+			"map": map[string]interface{}{
+				"duration":       "seconds",
+				"ratio":          "aspect_ratio",
+				"resolution":     "metadata.resolution",
+				"generate_audio": "metadata.generate_audio",
+			},
+		},
+	}
+	got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", rule, nil, map[string]interface{}{
+		"prompt":         "city",
+		"ratio":          "9:16",
+		"duration":       float64(12),
+		"resolution":     "720p",
+		"generate_audio": false,
+	})
+	metadata, _ := got["metadata"].(map[string]interface{})
+	if metadata["resolution"] != "720p" || metadata["generate_audio"] != false {
+		t.Fatalf("metadata = %#v", got["metadata"])
+	}
+	if got["aspect_ratio"] != "9:16" || got["seconds"] != "12" || got["duration"] != nil {
+		t.Fatalf("payload = %#v", got)
+	}
+}
+
 func TestSanitizeUpstreamPayloadUsesImagesForVeo(t *testing.T) {
 	payload := map[string]interface{}{
 		"model":            "veo_3_1-fast-fl",
@@ -735,6 +859,302 @@ func TestBuildUpstreamPayloadSupportsCompatibleSpeechMusicTemplate(t *testing.T)
 	}
 }
 
+func TestBuildUpstreamPayloadKeepsPromptForNewAPISeedance(t *testing.T) {
+	got := BuildUpstreamVideoPayload(
+		"doubao-seedance-2-0-mini-260615",
+		"doubao-seedance-2-0-mini-260615",
+		map[string]interface{}{
+			"upstream": map[string]interface{}{
+				"adapter": "native_media",
+				"include": []interface{}{"duration", "ratio", "resolution", "generate_audio", "reference_images"},
+				"map": map[string]interface{}{
+					"duration":         "seconds",
+					"ratio":            "metadata.ratio",
+					"resolution":       "metadata.resolution",
+					"generate_audio":   "metadata.generate_audio",
+					"reference_images": "images",
+				},
+			},
+		},
+		nil,
+		map[string]interface{}{
+			"prompt":           "小猫奔跑的视频",
+			"duration":         5,
+			"ratio":            "16:9",
+			"resolution":       "720p",
+			"generate_audio":   true,
+			"reference_images": []interface{}{"https://example.com/a.jpg"},
+		},
+	)
+	if got["prompt"] != "小猫奔跑的视频" || got["seconds"] != "5" || got["content"] != nil || got["images"] != nil {
+		t.Fatalf("new-api seedance payload dropped prompt or left a role-less image: %#v", got)
+	}
+	metadata, ok := got["metadata"].(map[string]interface{})
+	if !ok || metadata["ratio"] != "16:9" || metadata["resolution"] != "720p" || metadata["generate_audio"] != true {
+		t.Fatalf("new-api seedance metadata was not forwarded: %#v", got["metadata"])
+	}
+	content, _ := metadata["content"].([]interface{})
+	if len(content) != 1 {
+		t.Fatalf("metadata.content = %#v", content)
+	}
+	image, _ := content[0].(map[string]interface{})
+	imageURL, _ := image["image_url"].(map[string]interface{})
+	if image["type"] != "image_url" || image["role"] != "reference_image" || imageURL["url"] != "https://example.com/a.jpg" {
+		t.Fatalf("reference image = %#v", image)
+	}
+}
+
+func TestBuildUpstreamPayloadPutsNewAPISeedanceVideoInMetadata(t *testing.T) {
+	got := BuildUpstreamVideoPayload(
+		"doubao-seedance-2-0-mini-260615",
+		"doubao-seedance-2-0-mini-260615",
+		map[string]interface{}{
+			"upstream": map[string]interface{}{
+				"adapter": "native_media",
+				"include": []interface{}{"duration", "reference_images", "reference_videos"},
+				"map": map[string]interface{}{
+					"duration":         "seconds",
+					"reference_images": "images",
+				},
+			},
+		},
+		nil,
+		map[string]interface{}{
+			"prompt":           "参考视频里的运镜",
+			"duration":         5,
+			"reference_images": []interface{}{"https://example.com/a.jpg"},
+			"reference_videos": []interface{}{"https://example.com/a.mp4"},
+		},
+	)
+	if got["prompt"] != "参考视频里的运镜" || got["reference_videos"] != nil || got["images"] != nil {
+		t.Fatalf("reference media leaked or prompt dropped: %#v", got)
+	}
+	metadata, _ := got["metadata"].(map[string]interface{})
+	content, _ := metadata["content"].([]interface{})
+	if len(content) != 2 {
+		t.Fatalf("metadata.content = %#v", metadata["content"])
+	}
+	image, _ := content[0].(map[string]interface{})
+	imageURL, _ := image["image_url"].(map[string]interface{})
+	if image["type"] != "image_url" || image["role"] != "reference_image" || imageURL["url"] != "https://example.com/a.jpg" {
+		t.Fatalf("image content = %#v", image)
+	}
+	item, _ := content[1].(map[string]interface{})
+	videoURL, _ := item["video_url"].(map[string]interface{})
+	if item["type"] != "video_url" || item["role"] != "reference_video" || videoURL["url"] != "https://example.com/a.mp4" {
+		t.Fatalf("video content = %#v", item)
+	}
+}
+
+func TestSeedance2ImageContentAlwaysHasRole(t *testing.T) {
+	models := []string{
+		"doubao-seedance-2-0-260128",
+		"doubao-seedance-2-0-fast-260128",
+		"doubao-seedance-2-0-mini-260615",
+		"doubao-seedance-2-5-260628",
+		"doubao-seedance-2.0",
+		"doubao-seedance-2.5",
+	}
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"adapter": "native_media",
+			"include": []interface{}{"generation_mode", "duration", "ratio", "reference_images", "reference_videos", "reference_audios", "first_frame", "last_frame"},
+			"map": map[string]interface{}{
+				"duration":         "seconds",
+				"ratio":            "metadata.ratio",
+				"reference_images": "images",
+			},
+		},
+	}
+	for _, model := range models {
+		got := BuildUpstreamVideoPayload(model, model, rule, nil, map[string]interface{}{
+			"prompt":            "带参考图",
+			"duration":          5,
+			"ratio":             "16:9",
+			"reference_images":  []interface{}{"https://example.com/a.jpg"},
+			"reference_videos":  []interface{}{"https://example.com/a.mp4"},
+			"reference_audios":  []interface{}{"https://example.com/a.mp3"},
+		})
+		if got["images"] != nil || got["reference_images"] != nil || got["reference_videos"] != nil || got["reference_audios"] != nil {
+			t.Fatalf("%s left role-less media: %#v", model, got)
+		}
+		metadata, _ := got["metadata"].(map[string]interface{})
+		content, _ := metadata["content"].([]interface{})
+		if len(content) != 3 {
+			t.Fatalf("%s content = %#v", model, content)
+		}
+		roles := []string{"reference_image", "reference_video", "reference_audio"}
+		keys := []string{"image_url", "video_url", "audio_url"}
+		for i, role := range roles {
+			item, _ := content[i].(map[string]interface{})
+			media, _ := item[keys[i]].(map[string]interface{})
+			if item["role"] != role || media["url"] == "" {
+				t.Fatalf("%s content[%d] = %#v", model, i, item)
+			}
+		}
+	}
+
+	textOnly := BuildUpstreamVideoPayload("doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128", rule, nil, map[string]interface{}{
+		"prompt": "只有文字", "generation_mode": "text", "duration": 5,
+		"reference_images": []interface{}{"https://example.com/ignored.jpg"},
+	})
+	if textOnly["images"] != nil {
+		t.Fatalf("text mode kept images: %#v", textOnly)
+	}
+	textMetadata, _ := textOnly["metadata"].(map[string]interface{})
+	if textMetadata != nil && textMetadata["content"] != nil {
+		t.Fatalf("text mode built image content: %#v", textMetadata)
+	}
+
+	frames := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", rule, nil, map[string]interface{}{
+		"prompt": "首尾帧", "generation_mode": "first_last", "duration": 5,
+		"first_frame": "https://example.com/first.png", "last_frame": "https://example.com/last.png",
+	})
+	if frames["first_frame"] != nil || frames["last_frame"] != nil || frames["images"] != nil {
+		t.Fatalf("frames leaked: %#v", frames)
+	}
+	frameMetadata, _ := frames["metadata"].(map[string]interface{})
+	frameContent, _ := frameMetadata["content"].([]interface{})
+	if len(frameContent) != 2 {
+		t.Fatalf("frame content = %#v", frameContent)
+	}
+	first, _ := frameContent[0].(map[string]interface{})
+	last, _ := frameContent[1].(map[string]interface{})
+	if first["role"] != "first_frame" || last["role"] != "last_frame" {
+		t.Fatalf("frame roles = %#v", frameContent)
+	}
+
+	tailOnly := BuildUpstreamVideoPayload("doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128", rule, nil, map[string]interface{}{
+		"prompt": "只有尾帧", "generation_mode": "last_frame", "duration": 5,
+		"last_frame": "https://example.com/last.png",
+	})
+	if tailOnly["last_frame"] != nil || tailOnly["images"] != nil {
+		t.Fatalf("last frame leaked: %#v", tailOnly)
+	}
+	tailMetadata, _ := tailOnly["metadata"].(map[string]interface{})
+	tailContent, _ := tailMetadata["content"].([]interface{})
+	if len(tailContent) != 1 {
+		t.Fatalf("last frame content = %#v", tailContent)
+	}
+	tail, _ := tailContent[0].(map[string]interface{})
+	tailURL, _ := tail["image_url"].(map[string]interface{})
+	if tail["role"] != "last_frame" || tailURL["url"] != "https://example.com/last.png" {
+		t.Fatalf("last frame = %#v", tail)
+	}
+
+	emptyTail := BuildUpstreamVideoPayload("doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128", rule, nil, map[string]interface{}{
+		"prompt": "空尾帧", "generation_mode": "last_frame", "duration": 5, "last_frame": "  ",
+	})
+	emptyTailMetadata, _ := emptyTail["metadata"].(map[string]interface{})
+	if emptyTailMetadata != nil && emptyTailMetadata["content"] != nil {
+		t.Fatalf("blank last frame built content: %#v", emptyTailMetadata)
+	}
+
+	referenceRule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"adapter": "native_media",
+			"include": []interface{}{"generation_mode", "duration", "reference_images", "reference_videos", "reference_audios", "portrait_asset_id", "portrait_asset_type"},
+			"map":     map[string]interface{}{"reference_images": "images"},
+		},
+	}
+	reference := BuildUpstreamVideoPayload("doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128", referenceRule, nil, map[string]interface{}{
+		"prompt": "参考内容", "generation_mode": "reference", "duration": 5,
+		"reference_images":    []interface{}{"https://example.com/a.jpg"},
+		"reference_videos":    []interface{}{"https://example.com/a.mp4"},
+		"reference_audios":    []interface{}{"https://example.com/a.mp3"},
+		"portrait_asset_id":   "person",
+		"portrait_asset_type": "image",
+	})
+	if reference["images"] != nil || reference["reference_videos"] != nil || reference["reference_audios"] != nil || reference["portrait_asset_id"] != nil {
+		t.Fatalf("reference media leaked: %#v", reference)
+	}
+	referenceMetadata, _ := reference["metadata"].(map[string]interface{})
+	referenceContent, _ := referenceMetadata["content"].([]interface{})
+	if len(referenceContent) != 4 {
+		t.Fatalf("reference content = %#v", referenceContent)
+	}
+	referenceRoles := []string{"reference_image", "reference_video", "reference_audio", "reference_image"}
+	for i, role := range referenceRoles {
+		item, _ := referenceContent[i].(map[string]interface{})
+		if item["role"] != role {
+			t.Fatalf("reference content[%d] = %#v", i, item)
+		}
+	}
+	portrait, _ := referenceContent[3].(map[string]interface{})
+	portraitURL, _ := portrait["image_url"].(map[string]interface{})
+	if portraitURL["url"] != "asset://person" {
+		t.Fatalf("reference portrait = %#v", portrait)
+	}
+}
+
+func TestBuildUpstreamPayloadForwardsNewAPISeedanceMetadata(t *testing.T) {
+	rule := map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"adapter": "native_media",
+			"include": []interface{}{"generation_mode", "duration", "ratio", "watermark", "return_last_frame", "priority", "reference_images", "reference_videos", "reference_audios", "portrait_asset_id", "portrait_asset_type", "draft_task_id"},
+			"map": map[string]interface{}{
+				"duration":          "metadata.duration",
+				"ratio":             "metadata.ratio",
+				"watermark":         "metadata.watermark",
+				"return_last_frame": "metadata.return_last_frame",
+				"priority":          "metadata.priority",
+				"reference_images":  "images",
+			},
+		},
+	}
+	got := BuildUpstreamVideoPayload("doubao-seedance-2-5-260628", "doubao-seedance-2-5-260628", rule, nil, map[string]interface{}{
+		"prompt": "综合素材", "generation_mode": "image_video_audio", "duration": 5, "ratio": "21:9",
+		"watermark": false, "return_last_frame": true, "priority": 3,
+		"reference_images":  []interface{}{"https://example.com/a.jpg"},
+		"reference_videos":  []interface{}{"https://example.com/a.mp4"},
+		"reference_audios":  []interface{}{"https://example.com/a.mp3"},
+		"portrait_asset_id": "person", "portrait_asset_type": "image",
+	})
+	if got["prompt"] != "综合素材" || got["seconds"] != "5" || got["generation_mode"] != nil || got["reference_audios"] != nil {
+		t.Fatalf("control fields leaked: %#v", got)
+	}
+	metadata, _ := got["metadata"].(map[string]interface{})
+	if metadata["ratio"] != "21:9" || metadata["return_last_frame"] != true || metadata["priority"] != float64(3) && metadata["priority"] != 3 {
+		t.Fatalf("metadata = %#v", metadata)
+	}
+	if _, ok := metadata["duration"]; ok {
+		t.Fatalf("positive duration stayed in metadata: %#v", metadata)
+	}
+	if got["images"] != nil {
+		t.Fatalf("seedance 2.5 reference image stayed role-less: %#v", got["images"])
+	}
+	content, _ := metadata["content"].([]interface{})
+	if len(content) != 4 {
+		t.Fatalf("content = %#v", content)
+	}
+	referenceImage, _ := content[0].(map[string]interface{})
+	referenceImageURL, _ := referenceImage["image_url"].(map[string]interface{})
+	if referenceImage["type"] != "image_url" || referenceImage["role"] != "reference_image" || referenceImageURL["url"] != "https://example.com/a.jpg" {
+		t.Fatalf("reference image = %#v", referenceImage)
+	}
+	smart := BuildUpstreamVideoPayload("doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128", rule, nil, map[string]interface{}{
+		"prompt": "智能时长", "generation_mode": "text", "duration": -1,
+	})
+	smartMetadata, _ := smart["metadata"].(map[string]interface{})
+	if smart["seconds"] != nil || smartMetadata["duration"] != -1 && smartMetadata["duration"] != float64(-1) {
+		t.Fatalf("smart duration = seconds %#v metadata %#v", smart["seconds"], smartMetadata)
+	}
+	draft := BuildUpstreamVideoPayload("doubao-seedance-2-5-260628", "doubao-seedance-2-5-260628", rule, nil, map[string]interface{}{
+		"generation_mode": "draft_task", "draft_task_id": "cgt-1",
+		"reference_videos": []interface{}{"https://example.com/ignored.mp4"},
+	})
+	draftMetadata, _ := draft["metadata"].(map[string]interface{})
+	draftContent, _ := draftMetadata["content"].([]interface{})
+	if len(draftContent) != 1 {
+		t.Fatalf("draft content = %#v", draftContent)
+	}
+	item, _ := draftContent[0].(map[string]interface{})
+	draftTask, _ := item["draft_task"].(map[string]interface{})
+	if item["type"] != "draft_task" || draftTask["id"] != "cgt-1" {
+		t.Fatalf("draft item = %#v", item)
+	}
+}
+
 func TestBuildUpstreamPayloadSupportsVolcengineSeedance2(t *testing.T) {
 	got := BuildUpstreamVideoPayload(
 		"doubao-seedance-2",
@@ -944,5 +1364,33 @@ func TestBuildAliyunHappyHorseVideoEditPayload(t *testing.T) {
 	parameters := got["parameters"].(map[string]interface{})
 	if parameters["audio_setting"] != "origin" {
 		t.Fatalf("audio_setting missing: %#v", parameters)
+	}
+}
+
+func TestIssue64SelectedRatioAndDurationStayBesideReferenceImages(t *testing.T) {
+	refs := []interface{}{
+		"https://example.com/1.png",
+		"https://example.com/2.png",
+		"https://example.com/3.png",
+		"https://example.com/4.png",
+		"https://example.com/5.png",
+	}
+	got := BuildUpstreamVideoPayload("doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-fast-260128", map[string]interface{}{
+		"upstream": map[string]interface{}{
+			"include": []interface{}{"duration", "ratio", "reference_images"},
+			"map":     map[string]interface{}{"ratio": "aspect_ratio", "duration": "seconds"},
+		},
+	}, nil, map[string]interface{}{
+		"prompt":           "city",
+		"ratio":            "3:4",
+		"duration":         float64(10),
+		"reference_images": refs,
+	})
+	if got["aspect_ratio"] != "3:4" {
+		t.Fatalf("aspect_ratio = %#v, payload=%#v", got["aspect_ratio"], got)
+	}
+	got = SanitizeUpstreamPayload(got, "/v1/video/generations")
+	if got["seconds"] != "10" || got["duration"] != nil {
+		t.Fatalf("seconds = %#v, duration = %#v, payload=%#v", got["seconds"], got["duration"], got)
 	}
 }

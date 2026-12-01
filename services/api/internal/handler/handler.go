@@ -1983,6 +1983,34 @@ func openAIStreamError(c *gin.Context, message string) {
 	_, _ = c.Writer.Write([]byte("data: " + string(data) + "\n\n"))
 }
 
+func chatMessagesWithImages(messages []runtime.ChatMessage, images []string) interface{} {
+	if len(images) == 0 {
+		return messages
+	}
+	lastUser := -1
+	for i, message := range messages {
+		if message.Role == "user" {
+			lastUser = i
+		}
+	}
+	if lastUser < 0 {
+		return messages
+	}
+	out := make([]map[string]interface{}, 0, len(messages))
+	for i, message := range messages {
+		if i != lastUser {
+			out = append(out, map[string]interface{}{"role": message.Role, "content": message.Content})
+			continue
+		}
+		parts := []map[string]interface{}{{"type": "text", "text": message.Content}}
+		for _, image := range images {
+			parts = append(parts, map[string]interface{}{"type": "image_url", "image_url": map[string]string{"url": image}})
+		}
+		out = append(out, map[string]interface{}{"role": message.Role, "content": parts})
+	}
+	return out
+}
+
 func (h *Handler) chatMultiStream(c *gin.Context, userID int64, input service.CompletionInput, channelKey string) {
 	if channelKey == "" {
 		if collabModel, err := h.models.GetFullByCode(c.Request.Context(), input.ModelCode); err == nil && collabModel != nil {
@@ -2135,8 +2163,8 @@ func (h *Handler) chatMultiStream(c *gin.Context, userID int64, input service.Co
 		}
 		resp, err := h.runtime.ChatCompletionWithConfig(ctx, model.NewAPIEndpoint, runtime.ChatRequest{
 			Model:       model.NewAPIModel,
-			Messages:    input.Messages,
-			Temperature: temperature,
+			Messages:    chatMessagesWithImages(input.Messages, stringListFromParam(input.Params["reference_images"])),
+			Temperature: service.ChatTemperature(model, temperature),
 		}, model.NewAPIExtraParams)
 		cancel()
 		if err != nil {
@@ -2261,7 +2289,7 @@ func (h *Handler) runSummaryModel(ctx context.Context, modelCode string, inputMe
 	resp, err := h.runtime.ChatCompletionWithConfig(reqCtx, model.NewAPIEndpoint, runtime.ChatRequest{
 		Model:       model.NewAPIModel,
 		Messages:    messages,
-		Temperature: runtime.Float64Ptr(0.3),
+		Temperature: service.ChatTemperature(model, runtime.Float64Ptr(0.3)),
 	}, model.NewAPIExtraParams)
 	if err != nil || resp == nil || len(resp.Choices) == 0 {
 		return "", 0, 0, 0, 0
@@ -4952,7 +4980,7 @@ func (h *Handler) openAPIImageEditBody(c *gin.Context) (map[string]interface{}, 
 		uploadedURL, uploadErr := h.storage.Upload(c.Request.Context(), objectName, contentType, input, file.Size)
 		_ = input.Close()
 		if uploadErr != nil {
-			openAPIError(c, http.StatusInternalServerError, "upload_error", "参考图上传失败")
+			openAPIError(c, http.StatusInternalServerError, "upload_error", "参考图上传失败："+storage.UploadFailureMessage(uploadErr))
 			return nil, false
 		}
 		urls = append(urls, uploadedURL)
@@ -7057,7 +7085,7 @@ func (h *Handler) Upload(c *gin.Context) {
 	objectName := fmt.Sprintf("uploads/%d/%d%s", c.GetInt64("user_id"), time.Now().UnixNano(), ext)
 	url, err := h.storage.Upload(c.Request.Context(), objectName, contentType, f, fileHeader.Size)
 	if err != nil {
-		util.InternalError(c, "上传失败")
+		util.InternalError(c, storage.UploadFailureMessage(err))
 		return
 	}
 	util.OK(c, map[string]interface{}{"url": url})
@@ -7197,7 +7225,7 @@ func (h *Handler) AdminImportImage(c *gin.Context) {
 	objectName := fmt.Sprintf("uploads/admin/imported-icons/%d-%s%s", time.Now().UnixNano(), slug, ext)
 	storedURL, err := h.storage.Upload(c.Request.Context(), objectName, contentType, bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		util.InternalError(c, "上传失败")
+		util.InternalError(c, storage.UploadFailureMessage(err))
 		return
 	}
 	util.OK(c, map[string]interface{}{"url": storedURL})
@@ -7485,7 +7513,7 @@ func (h *Handler) UploadAsset(c *gin.Context) {
 	objectName := fmt.Sprintf("assets/%d/%s/%s", c.GetInt64("user_id"), publicID, fileHeader.Filename)
 	url, err := h.storage.Upload(c.Request.Context(), objectName, contentType, f, fileHeader.Size)
 	if err != nil {
-		util.InternalError(c, "上传失败")
+		util.InternalError(c, storage.UploadFailureMessage(err))
 		return
 	}
 	if err := h.assets.Create(c.Request.Context(), c.GetInt64("user_id"), publicID, h.cfg.MinioBucket, objectName, namePtr, descPtr, kind, assetType, mimePtr, fileHeader.Size, []string{}); err != nil {

@@ -91,6 +91,36 @@ func TestReasoningSwitchReachesProviderWire(t *testing.T) {
 	}
 }
 
+func TestChatTemperature_OmitsUnsupportedModelsAndKeepsOthers(t *testing.T) {
+	for _, name := range []string{"gpt-6-astra", "gpt-6-sol", "gpt-5.4", "o3"} {
+		got := ChatTemperature(&ModelFull{NewAPIModel: name}, runtime.Float64Ptr(0.7))
+		if got != nil {
+			t.Fatalf("%s temperature = %v, want omitted", name, *got)
+		}
+		summary := ChatTemperature(&ModelFull{NewAPIModel: name}, runtime.Float64Ptr(0.3))
+		if summary != nil {
+			t.Fatalf("%s summary temperature = %v, want omitted", name, *summary)
+		}
+	}
+	kept := ChatTemperature(&ModelFull{NewAPIModel: "gpt-4o-mini"}, runtime.Float64Ptr(0.7))
+	if kept == nil || *kept != 0.7 {
+		t.Fatalf("ordinary model temperature = %v, want 0.7", kept)
+	}
+	if ChatTemperature(&ModelFull{NewAPIModel: "gpt-4o-mini"}, nil) != nil {
+		t.Fatal("nil temperature became a value")
+	}
+	req, err := chatRouteRequest(runtime.ChatRequest{
+		Messages:    []runtime.ChatMessage{{Role: "user", Content: "hello"}},
+		Temperature: runtime.Float64Ptr(0.7),
+	}, &ModelFull{NewAPIModel: "stale-model"}, ModelRoute{UpstreamModel: "gpt-6-astra", Protocol: "openai", Endpoint: "/v1/chat/completions"}, map[string]interface{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Temperature != nil {
+		t.Fatalf("routed gpt-6 temperature = %v, want omitted without deep_think", *req.Temperature)
+	}
+}
+
 func TestReasoningCapabilitiesAndCustomRoutes(t *testing.T) {
 	for _, name := range []string{"unrecognized-model", "gpt-4.1", "qwen3-235b-thinking", "gpt-5-chat-latest"} {
 		if reasoningCapability(chatReasoningConfig(&ModelFull{NewAPIModel: name})).Supported {

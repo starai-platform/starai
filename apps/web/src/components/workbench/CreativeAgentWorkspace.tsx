@@ -1331,7 +1331,7 @@ export function CreativeAgentWorkspace({
 
       <div className="relative z-50 flex shrink-0 items-center justify-between gap-2 border-b border-white/60 bg-white/35 px-3 py-1.5 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.02] sm:px-5 sm:py-3">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <button type="button" onClick={resetSession} disabled={busy} aria-label={t("新任务")} className="flex h-9 items-center gap-1.5 rounded-xl bg-primary px-2.5 text-[13px] font-semibold text-dark shadow-sm transition hover:bg-primary/90 disabled:opacity-50 sm:px-3">
+          <button type="button" onClick={() => resetSession()} disabled={busy} aria-label={t("新任务")} className="flex h-9 items-center gap-1.5 rounded-xl bg-primary px-2.5 text-[13px] font-semibold text-dark shadow-sm transition hover:bg-primary/90 disabled:opacity-50 sm:px-3">
             <Plus size={15} /><span className="hidden sm:inline">{ts("新任务")}</span>
           </button>
           <div className="relative">

@@ -457,6 +457,8 @@ const dictionary: Record<string, string> = {
     "common.selectModel": "モデルを選択",
     "common.newTask": "新しいタスク",
     "common.history": "履歴",
+    "common.confirmDeleteHistory": "この会話履歴を削除しますか？削除すると元に戻せません。",
+    "common.deleteFailed": "削除に失敗しました",
     "landing.apiDocs": "API ドキュメント",
     "landing.login": "ログイン",
     "landing.start": "利用を開始",

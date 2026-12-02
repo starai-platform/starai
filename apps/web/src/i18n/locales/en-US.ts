@@ -479,6 +479,8 @@ const dictionary: Record<string, string> = {
     "common.selectModel": "Select model",
     "common.newTask": "New task",
     "common.history": "History",
+    "common.confirmDeleteHistory": "Delete this conversation? This cannot be undone.",
+    "common.deleteFailed": "Delete failed",
     "landing.apiDocs": "API Docs",
     "landing.login": "Log in",
     "landing.start": "Get started",

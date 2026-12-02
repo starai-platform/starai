@@ -457,6 +457,8 @@ const dictionary: Record<string, string> = {
     "common.selectModel": "모델 선택",
     "common.newTask": "새 작업",
     "common.history": "기록",
+    "common.confirmDeleteHistory": "이 대화 기록을 삭제할까요? 삭제하면 되돌릴 수 없습니다.",
+    "common.deleteFailed": "삭제하지 못했습니다",
     "landing.apiDocs": "API 문서",
     "landing.login": "로그인",
     "landing.start": "시작하기",

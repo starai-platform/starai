@@ -6,7 +6,7 @@ import { type CanvasAgentState } from "./canvasAgentExecution";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { ArrowUp, AudioLines, BrainCircuit, Check, ChevronDown, ChevronRight, Copy, Download, Globe, HelpCircle, History, ImageIcon, Loader2, Maximize2, Menu, Music2, Plus, RotateCcw, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp, Upload, UserRound, Video, X } from "lucide-react";
+import { ArrowUp, AudioLines, BrainCircuit, Check, ChevronDown, ChevronRight, Copy, Download, Globe, HelpCircle, History, ImageIcon, Loader2, Maximize2, Menu, Music2, Plus, RotateCcw, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from "lucide-react";
 import type { Model } from "@starai/shared-types";
 import { API_URL, api, apiCached, legacyAuthHeaders, uploadAsset } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
@@ -458,6 +458,8 @@ export function CreativeAgentWorkspace({
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [historyListLoading, setHistoryListLoading] = useState(false);
   const [historyLoadingId, setHistoryLoadingId] = useState("");
+  const [deletingHistoryId, setDeletingHistoryId] = useState("");
+  const [historyError, setHistoryError] = useState("");
   const historyFetchedAtRef = useRef(0);
   const historyListRequestRef = useRef(false);
   const historyRestoreRef = useRef(false);
@@ -999,9 +1001,10 @@ export function CreativeAgentWorkspace({
     }
   };
 
-  const resetSession = () => {
+  const resetSession = (options?: boolean | { force?: boolean }) => {
+    const force = options === true || (typeof options === "object" && options?.force === true);
     setPendingRetry(null);
-    if (busy) return;
+    if (busy && !force) return;
     sessionEpoch.current++;
     draftRef.current = null;
     assetsChangedRef.current = false;
@@ -1034,6 +1037,26 @@ export function CreativeAgentWorkspace({
       .then((items) => { setHistoryItems(items || []); historyFetchedAtRef.current = Date.now(); })
       .catch((err) => setError(err instanceof Error ? err.message : t("历史任务加载失败")))
       .finally(() => { historyListRequestRef.current = false; setHistoryListLoading(false); });
+  };
+
+  const deleteHistory = async (publicID: string) => {
+    if (deletingHistoryId) return;
+    if (!window.confirm(t("common.confirmDeleteHistory"))) return;
+    setHistoryError("");
+    setDeletingHistoryId(publicID);
+    try {
+      await api(`/api/chat/conversations/${encodeURIComponent(publicID)}`, { method: "DELETE" });
+      setHistoryItems((items) => items.filter((item) => item.public_id !== publicID));
+      historyFetchedAtRef.current = Date.now();
+      if (conversationIdRef.current === publicID) {
+        resetSession(true);
+        setHistoryOpen(true);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : t("common.deleteFailed"));
+    } finally {
+      setDeletingHistoryId("");
+    }
   };
 
   const loadHistory = async (publicID: string) => {
@@ -1320,13 +1343,23 @@ export function CreativeAgentWorkspace({
                 {historyListLoading ? (
                   <div className="flex items-center justify-center gap-2 py-6 text-xs text-gray-400"><Loader2 size={14} className="animate-spin" />{ts("正在加载历史任务")}</div>
                 ) : historyItems.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-gray-400">{ts("暂无历史任务")}</div>
-                ) : historyItems.map((item) => (
-                  <button key={item.public_id} type="button" onClick={() => void loadHistory(item.public_id)} disabled={!!historyLoadingId} className="w-full rounded-xl px-3 py-2 text-left transition hover:bg-gray-50 disabled:opacity-50 dark:hover:bg-white/5">
-                    <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title?.replace(/^(?:Agent 通用智能体|Ageng 通用智能体|Agneg 通用智能体|通用智能体)：/, "") || item.public_id}</div>
-                    <div className="mt-0.5 text-[10px] text-gray-400">{historyLoadingId === item.public_id ? t("正在打开...") : new Date(item.updated_at).toLocaleString()}</div>
-                  </button>
-                ))}
+                  <div className="py-6 text-center text-xs text-gray-400">{historyError || ts("暂无历史任务")}</div>
+                ) : (
+                  <>
+                    {historyError && <div className="px-3 py-2 text-xs text-red-500">{historyError}</div>}
+                    {historyItems.map((item) => (
+                      <div key={item.public_id} className="flex items-start rounded-xl transition hover:bg-gray-50 dark:hover:bg-white/5">
+                        <button type="button" onClick={() => void loadHistory(item.public_id)} disabled={!!historyLoadingId || deletingHistoryId === item.public_id} className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left disabled:opacity-50">
+                          <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title?.replace(/^(?:Agent 通用智能体|Ageng 通用智能体|Agneg 通用智能体|通用智能体)：/, "") || item.public_id}</div>
+                          <div className="mt-0.5 text-[10px] text-gray-400">{historyLoadingId === item.public_id ? t("正在打开...") : new Date(item.updated_at).toLocaleString()}</div>
+                        </button>
+                        <button type="button" aria-label={t("common.delete")} title={t("common.delete")} disabled={!!historyLoadingId || deletingHistoryId === item.public_id} onClick={() => void deleteHistory(item.public_id)} className="m-1 rounded-lg p-2 text-gray-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-500/10">
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                )}
               </div>
             )}
           </div>

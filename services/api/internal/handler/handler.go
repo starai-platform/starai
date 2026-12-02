@@ -196,6 +196,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.GET("/tasks/:task_no", h.GetTask)
 			auth.GET("/tasks/:task_no/media", h.StreamTaskMedia)
 			auth.POST("/tasks/:task_no/cancel", h.CancelTask)
+			auth.DELETE("/tasks/:task_no", h.DeleteTask)
 			auth.GET("/tasks/:task_no/events", h.ListTaskEvents)
 			auth.GET("/works", h.ListWorks)
 			auth.GET("/works/:id", h.GetWork)
@@ -5622,6 +5623,14 @@ func resolveTaskUpstreamMediaURL(task *service.TaskDTO, cfg runtime.RequestConfi
 
 func (h *Handler) CancelTask(c *gin.Context) {
 	if err := h.tasks.Cancel(c.Request.Context(), c.GetInt64("user_id"), c.Param("task_no")); err != nil {
+		util.BadRequest(c, err.Error())
+		return
+	}
+	util.OK(c, nil)
+}
+
+func (h *Handler) DeleteTask(c *gin.Context) {
+	if err := h.tasks.Hide(c.Request.Context(), c.GetInt64("user_id"), c.Param("task_no")); err != nil {
 		util.BadRequest(c, err.Error())
 		return
 	}

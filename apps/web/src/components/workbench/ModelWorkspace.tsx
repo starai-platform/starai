@@ -915,6 +915,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const bottomRef = useRef<HTMLDivElement>(null);
   const mediaPollRef = useRef<(() => void) | null>(null);
   const mediaRequestRef = useRef(0);
+  const openedTaskNoRef = useRef("");
   useEffect(() => () => {
     mediaRequestRef.current += 1;
     mediaPollRef.current?.();
@@ -1513,19 +1514,44 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     router.push(`/app/models/${encodeURIComponent(code)}`);
   };
 
-  const deleteConversation = async (publicId: string) => {
+  const deleteHistoryItem = async (item: HistoryItem) => {
     if (!window.confirm(t("common.confirmDeleteHistory"))) return;
     setHistoryError("");
-    setDeletingHistoryId(publicId);
+    setDeletingHistoryId(item.id);
     try {
-      await api(`/api/chat/conversations/${encodeURIComponent(publicId)}`, { method: "DELETE" });
-      setHistoryItems((items) => items.filter((item) => item.id !== publicId));
-      if (conversationId === publicId) {
-        setMessages([]);
-        setConversationId("");
-        setMmMode(false);
-        setMmResults([]);
-        setMmSummary("");
+      if (item.kind === "chat") {
+        await api(`/api/chat/conversations/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        setHistoryItems((items) => items.filter((entry) => entry.id !== item.id));
+        if (conversationId === item.id) {
+          setMessages([]);
+          setConversationId("");
+          setMmMode(false);
+          setMmResults([]);
+          setMmSummary("");
+        }
+        return;
+      }
+      await api(`/api/tasks/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      setHistoryItems((items) => items.filter((entry) => entry.id !== item.id));
+      let savedTaskNo = "";
+      try {
+        const raw = window.sessionStorage.getItem(activeTaskStorageKey(model.code));
+        savedTaskNo = raw ? String((JSON.parse(raw) as { task_no?: string }).task_no || "") : "";
+      } catch {
+        savedTaskNo = "";
+      }
+      if (openedTaskNoRef.current === item.id || savedTaskNo === item.id) {
+        openedTaskNoRef.current = "";
+        mediaRequestRef.current += 1;
+        mediaPollRef.current?.();
+        window.sessionStorage.removeItem(activeTaskStorageKey(model.code));
+        setPrompt("");
+        setTaskStatus("");
+        setTaskError("");
+        setTaskOutput(null);
+        setTaskImages([]);
+        setTaskVideos([]);
+        setTaskProgress(0);
       }
     } catch (err) {
       setHistoryError(err instanceof Error ? err.message : t("common.deleteFailed"));
@@ -1618,6 +1644,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         setMmSummary("");
       }
       setConversationId(conv.public_id);
+      openedTaskNoRef.current = "";
       setTaskStatus("");
       setTaskError("");
       setTaskOutput(null);
@@ -1648,6 +1675,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       setTaskImages(media.imageURLs);
       setTaskVideos(media.videoURLs);
       setTaskProgress(isSucceededStatus(task.status) ? 100 : fallbackProgress(task.status));
+      openedTaskNoRef.current = taskNo;
       setHistoryOpen(false);
     } catch {
       /* ignore */
@@ -2126,6 +2154,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         setMediaNotice(t("workspace.submitted"));
       }
       window.sessionStorage.setItem(activeTaskStorageKey(model.code), JSON.stringify({ task_no: task.task_no }));
+      openedTaskNoRef.current = task.task_no;
       mediaPollRef.current = pollAsync(async (signal) => {
         const nextTask = await api<{
           status: string;
@@ -2316,18 +2345,16 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                             {item.status && <span className="shrink-0 whitespace-nowrap">{ts(statusLabel(item.status))}</span>}
                           </div>
                         </button>
-                        {item.kind === "chat" && (
-                          <button
-                            type="button"
-                            aria-label={t("common.delete")}
-                            title={t("common.delete")}
-                            disabled={deletingHistoryId === item.id}
-                            onClick={() => void deleteConversation(item.id)}
-                            className="m-1 rounded-lg p-2 text-gray-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-500/10"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          aria-label={t("common.delete")}
+                          title={t("common.delete")}
+                          disabled={deletingHistoryId === item.id}
+                          onClick={() => void deleteHistoryItem(item)}
+                          className="m-1 rounded-lg p-2 text-gray-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-500/10"
+                        >
+                          <Trash2 size={14} />
+                        </button>
                       </div>
                     ))}
                   </div>

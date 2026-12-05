@@ -457,6 +457,8 @@ const dictionary: Record<string, string> = {
     "common.selectModel": "Chọn mô hình",
     "common.newTask": "Tác vụ mới",
     "common.history": "Lịch sử",
+    "common.confirmDeleteHistory": "Xóa mục lịch sử này? Thao tác này không thể hoàn tác.",
+    "common.deleteFailed": "Xóa không thành công",
     "landing.apiDocs": "Tài liệu API",
     "landing.login": "Đăng nhập",
     "landing.start": "Bắt đầu sử dụng",

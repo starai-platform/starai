@@ -4,7 +4,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bot, ChevronLeft, Compass, FileText, Home, LayoutGrid, Menu, Search, Settings, WalletCards, X } from "lucide-react";
+import { Bot, ChevronDown, ChevronLeft, Compass, FileText, Home, LayoutGrid, Menu, Search, Settings, WalletCards, X } from "lucide-react";
 import { useAuthStore } from "@/store/auth";
 import { api, apiCached, apiForLocale, apiForLocaleCached } from "@/lib/api";
 import type { Model, User, Wallet } from "@starai/shared-types";
@@ -17,6 +17,8 @@ import { WorkbenchTopActions } from "./WorkbenchTopActions";
 import { AgentIcon } from "./workbench/AgentIcon";
 import { galleryLanguageLabel, referenceTaxonomyLabel, type GalleryLanguage } from "./workbench/galleryReference";
 import { creativeAgentVisible } from "@/lib/retestDecisions";
+import { groupSeedanceModels } from "./workbench/seedanceFamily";
+import { SeedanceVariantMenu } from "./workbench/SeedanceVariantMenu";
 
 function WorkspaceLoading() {
   const { t } = useI18n();
@@ -174,6 +176,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   const [activeModel, setActiveModel] = useState<Model | null>(null);
   const [modelPrompt, setModelPrompt] = useState("");
   const [promptNonce, setPromptNonce] = useState(0);
+  const [seedanceMenuOpen, setSeedanceMenuOpen] = useState(false);
 
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
@@ -413,6 +416,25 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
     apiCached<{ items: GalleryTag[] }>("/api/gallery/tags", 30_000).then((r) => setGalleryTags(Array.isArray(r?.items) ? r.items : []));
   }, [galleryMode, isWorkbench, section]);
 
+  useEffect(() => {
+    if (!seedanceMenuOpen) return;
+    const onDocClick = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest("[data-seedance-family]")) setSeedanceMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDocClick, true);
+    return () => document.removeEventListener("pointerdown", onDocClick, true);
+  }, [seedanceMenuOpen]);
+
+  const openModel = (code: string) => {
+    setModelPrompt("");
+    setActiveModelCode(code);
+    setSection("models");
+    setSeedanceMenuOpen(false);
+    router.push(`/app/models/${encodeURIComponent(code)}`);
+    closeDrawer();
+  };
+
   const filteredModels = useMemo(() => {
     if (!search.trim()) return models;
     const q = search.toLowerCase();
@@ -621,7 +643,59 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                 </div>
               </button>
             ) : null}
-            {filteredModels.map((model) => {
+            {groupSeedanceModels(filteredModels).map((entry) => {
+              if (entry.kind === "seedance") {
+                const current = entry.models.find((model) => model.code === activeModelCode) || entry.models[0];
+                const selected = entry.models.some((model) => model.code === activeModelCode);
+                const tag = CATEGORY_TAG[current.category] || {
+                  label: current.category,
+                  labelKey: `modelCategory.${current.category}`,
+                  className: "bg-gray-100 text-gray-500",
+                };
+                const modelName = td(`model.${current.code}.name`, current.display_name);
+                const modelDesc = td(`model.${current.code}.description`, current.description || "");
+                const tagLabel = td(`modelCategory.${current.category}`, t(tag.labelKey), { category: current.category });
+                return (
+                  <div key="seedance-family" data-seedance-family className="space-y-1">
+                    <button
+                      type="button"
+                      data-active={selected ? "true" : "false"}
+                      aria-haspopup="menu"
+                      aria-expanded={seedanceMenuOpen}
+                      onClick={() => setSeedanceMenuOpen((open) => !open)}
+                      className={clsx(
+                        "tech-list-card w-full text-left p-3 rounded-2xl transition duration-200 group",
+                        selected
+                          ? "bg-white border-2 border-primary shadow-sm dark:bg-gray-900 dark:border-primary"
+                          : "bg-gray-50/80 border-2 border-transparent hover:bg-white hover:border-gray-100 dark:bg-white/5 dark:border-white/10 dark:hover:bg-white/10 dark:hover:border-white/20"
+                      )}
+                    >
+                      <div className="flex gap-3">
+                        <div className="tech-icon w-10 h-10 rounded-xl bg-white border border-gray-100 flex items-center justify-center text-lg shrink-0 shadow-sm overflow-hidden dark:bg-white/10 dark:border-white/10">
+                          {current.icon_url ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={current.icon_url} alt="" className="w-full h-full object-cover" />
+                          ) : (
+                            MODEL_ICONS[current.category] || "✦"
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="tech-title font-semibold text-sm text-gray-900 truncate dark:text-gray-100">{modelName}</span>
+                            <ChevronDown size={14} className={clsx("shrink-0 text-gray-400 transition", seedanceMenuOpen && "rotate-180")} />
+                          </div>
+                          <p className="text-[11px] text-gray-400 mt-1 line-clamp-2 leading-relaxed">{modelDesc}</p>
+                          <span className={clsx("mt-1 inline-block text-[10px] px-1.5 py-0.5 rounded-full", tag.className)}>{tagLabel}</span>
+                        </div>
+                      </div>
+                    </button>
+                    {seedanceMenuOpen && (
+                      <SeedanceVariantMenu models={entry.models} activeCode={activeModelCode} onSelect={openModel} />
+                    )}
+                  </div>
+                );
+              }
+              const model = entry.model;
               const tag = CATEGORY_TAG[model.category] || {
                 label: model.category,
                 labelKey: `modelCategory.${model.category}`,
@@ -635,13 +709,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                 <button
                   key={model.code}
                   data-active={selected ? "true" : "false"}
-                  onClick={() => {
-                    setModelPrompt("");
-                    setActiveModelCode(model.code);
-                    setSection("models");
-                    router.push(`/app/models/${encodeURIComponent(model.code)}`);
-                    closeDrawer();
-                  }}
+                  onClick={() => openModel(model.code)}
                   className={clsx(
                     "tech-list-card w-full text-left p-3 rounded-2xl transition duration-200 group",
                     selected

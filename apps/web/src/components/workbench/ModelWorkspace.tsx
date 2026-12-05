@@ -22,12 +22,15 @@ import {
   Menu,
   Plus,
   Settings2,
+  Trash2,
   X,
 } from "lucide-react";
-import { api, apiCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
+import { api, apiCached, apiForLocaleCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
 import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, activeTaskStorageKey, mediaSubmitClearsInput, notificationWorkPath, openedHistoryPrompt, shouldConfirmNewTask, terminalTaskProgress, withSecondsSettlementNote } from "@/lib/retestDecisions";
 import { chatAttachmentAccept, clampGenerationCount, imageCountLimit, isImageAttachment, modelAcceptsImages, webSearchLabel } from "@/lib/clientIssueFixes";
 import type { Model } from "@starai/shared-types";
+import { groupSeedanceModels, isSeedanceFamilyModel } from "./seedanceFamily";
+import { SeedanceVariantMenu } from "./SeedanceVariantMenu";
 import {
   buildAudioTaskParams,
   buildVideoTaskParams,
@@ -874,6 +877,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const [conversationId, setConversationId] = useState<string>("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [historyError, setHistoryError] = useState("");
+  const [deletingHistoryId, setDeletingHistoryId] = useState("");
+  const [seedanceFamily, setSeedanceFamily] = useState<Model[]>([]);
+  const [seedanceMenuOpen, setSeedanceMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifItems, setNotifItems] = useState<
     { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string; work_public_id?: string }[]
@@ -908,6 +915,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const bottomRef = useRef<HTMLDivElement>(null);
   const mediaPollRef = useRef<(() => void) | null>(null);
   const mediaRequestRef = useRef(0);
+  const openedTaskNoRef = useRef("");
   useEffect(() => () => {
     mediaRequestRef.current += 1;
     mediaPollRef.current?.();
@@ -1416,6 +1424,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       if (!target) return;
       if (!target.closest("[data-starai-history]")) setHistoryOpen(false);
       if (!target.closest("[data-starai-notif]")) setNotifOpen(false);
+      if (!target.closest("[data-seedance-switcher]")) setSeedanceMenuOpen(false);
     };
     document.addEventListener("pointerdown", onDocClick, true);
     return () => document.removeEventListener("pointerdown", onDocClick, true);
@@ -1476,6 +1485,78 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       clearUnread();
     } catch {
       /* ignore */
+    }
+  };
+
+  useEffect(() => {
+    if (!isSeedanceFamilyModel(model)) {
+      setSeedanceFamily([]);
+      return;
+    }
+    let active = true;
+    apiForLocaleCached<Model[]>("/api/models?category=video", locale)
+      .then((items) => {
+        if (!active) return;
+        const grouped = groupSeedanceModels(Array.isArray(items) ? items : []).find((entry) => entry.kind === "seedance");
+        setSeedanceFamily(grouped?.kind === "seedance" ? grouped.models : []);
+      })
+      .catch(() => {
+        if (active) setSeedanceFamily([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [locale, model]);
+
+  const openSeedanceModel = (code: string) => {
+    setSeedanceMenuOpen(false);
+    if (code === model.code) return;
+    router.push(`/app/models/${encodeURIComponent(code)}`);
+  };
+
+  const deleteHistoryItem = async (item: HistoryItem) => {
+    if (!window.confirm(t("common.confirmDeleteHistory"))) return;
+    setHistoryError("");
+    setDeletingHistoryId(item.id);
+    try {
+      if (item.kind === "chat") {
+        await api(`/api/chat/conversations/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        setHistoryItems((items) => items.filter((entry) => entry.id !== item.id));
+        if (conversationId === item.id) {
+          setMessages([]);
+          setConversationId("");
+          setMmMode(false);
+          setMmResults([]);
+          setMmSummary("");
+        }
+        return;
+      }
+      await api(`/api/tasks/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      setHistoryItems((items) => items.filter((entry) => entry.id !== item.id));
+      let savedTaskNo = "";
+      try {
+        const raw = window.sessionStorage.getItem(activeTaskStorageKey(model.code));
+        savedTaskNo = raw ? String((JSON.parse(raw) as { task_no?: string }).task_no || "") : "";
+      } catch {
+        savedTaskNo = "";
+      }
+      if (openedTaskNoRef.current === item.id || savedTaskNo === item.id) {
+        openedTaskNoRef.current = "";
+        mediaRequestRef.current += 1;
+        mediaPollRef.current?.();
+        window.sessionStorage.removeItem(activeTaskStorageKey(model.code));
+        setPrompt("");
+        setTaskStatus("");
+        setTaskError("");
+        setTaskOutput(null);
+        setTaskImages([]);
+        setTaskVideos([]);
+        setTaskProgress(0);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : t("common.deleteFailed"));
+    } finally {
+      setDeletingHistoryId("");
     }
   };
 
@@ -1563,6 +1644,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         setMmSummary("");
       }
       setConversationId(conv.public_id);
+      openedTaskNoRef.current = "";
       setTaskStatus("");
       setTaskError("");
       setTaskOutput(null);
@@ -1593,6 +1675,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       setTaskImages(media.imageURLs);
       setTaskVideos(media.videoURLs);
       setTaskProgress(isSucceededStatus(task.status) ? 100 : fallbackProgress(task.status));
+      openedTaskNoRef.current = taskNo;
       setHistoryOpen(false);
     } catch {
       /* ignore */
@@ -2071,6 +2154,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         setMediaNotice(t("workspace.submitted"));
       }
       window.sessionStorage.setItem(activeTaskStorageKey(model.code), JSON.stringify({ task_no: task.task_no }));
+      openedTaskNoRef.current = task.task_no;
       mediaPollRef.current = pollAsync(async (signal) => {
         const nextTask = await api<{
           status: string;
@@ -2195,6 +2279,25 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       {/* Top action bar */}
       <div className="relative z-40 flex items-center justify-between gap-2 px-3 sm:px-5 py-1.5 sm:py-3 max-lg:border-b max-lg:border-white/60 shrink-0 flex-wrap bg-white/35 backdrop-blur-xl dark:bg-white/[0.02] dark:border-white/10">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {seedanceFamily.length > 1 && (
+            <div data-seedance-switcher className="relative min-w-0">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={seedanceMenuOpen}
+                onClick={() => setSeedanceMenuOpen((open) => !open)}
+                className="flex h-9 max-w-[240px] items-center gap-1.5 rounded-xl border border-gray-100 bg-white px-2.5 text-[13px] font-semibold text-gray-800 shadow-sm transition hover:border-gray-200 dark:border-white/10 dark:bg-white/5 dark:text-gray-100 dark:hover:border-white/20"
+              >
+                <span className="truncate">{modelName}</span>
+                <ChevronDown size={14} className={clsx("shrink-0 text-gray-400 transition", seedanceMenuOpen && "rotate-180")} />
+              </button>
+              {seedanceMenuOpen && (
+                <div className="absolute left-0 top-full z-[70] mt-2 w-[280px] max-w-[calc(100vw-2rem)]">
+                  <SeedanceVariantMenu models={seedanceFamily} activeCode={model.code} onSelect={openSeedanceModel} />
+                </div>
+              )}
+            </div>
+          )}
           <button
             onClick={() => {
               if (shouldConfirmNewTask({ prompt, messages, taskOutput, taskImages, taskVideos }) && !window.confirm(t("workspace.confirmNewTask"))) return;
@@ -2224,23 +2327,35 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             </button>
             {historyOpen && (
               <div className="fixed left-4 right-4 top-[108px] z-[60] max-h-[60vh] overflow-y-auto rounded-2xl border border-gray-100 bg-white p-2 shadow-xl sm:absolute sm:left-0 sm:right-auto sm:top-auto sm:mt-2 sm:w-[320px] dark:border-white/10 dark:bg-gray-900">
+                {historyError && <div className="px-3 py-2 text-xs text-red-500">{historyError}</div>}
                 {historyItems.length === 0 ? (
                   <div className="p-5 text-center text-xs text-gray-400">{ts(UI_TEXT.historyEmpty)}</div>
                 ) : (
                   <div className="flex flex-col gap-1">
                     {historyItems.map((item) => (
-                      <button
-                        key={`${item.kind}-${item.id}`}
-                        type="button"
-                        onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
-                        className="w-full rounded-xl px-3 py-2 text-left transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/5"
-                      >
-                        <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title || item.id}</div>
-                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
-                          <span className="min-w-0 truncate">{new Date(item.updated_at).toLocaleString()}</span>
-                          {item.status && <span className="shrink-0 whitespace-nowrap">{ts(statusLabel(item.status))}</span>}
-                        </div>
-                      </button>
+                      <div key={`${item.kind}-${item.id}`} className="flex items-start rounded-xl transition hover:bg-gray-50 dark:hover:bg-white/5">
+                        <button
+                          type="button"
+                          onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
+                          className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left"
+                        >
+                          <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title || item.id}</div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
+                            <span className="min-w-0 truncate">{new Date(item.updated_at).toLocaleString()}</span>
+                            {item.status && <span className="shrink-0 whitespace-nowrap">{ts(statusLabel(item.status))}</span>}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t("common.delete")}
+                          title={t("common.delete")}
+                          disabled={deletingHistoryId === item.id}
+                          onClick={() => void deleteHistoryItem(item)}
+                          className="m-1 rounded-lg p-2 text-gray-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-500/10"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}

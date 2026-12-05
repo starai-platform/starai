@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starai/api/internal/billing"
 	"github.com/starai/api/internal/runtime"
@@ -975,8 +976,29 @@ func (s *ChatService) AppendConversationMessage(ctx context.Context, userID int6
 }
 
 func (s *ChatService) DeleteConversation(ctx context.Context, userID int64, publicID string) error {
-	_, err := s.db.Exec(ctx, `DELETE FROM conversations WHERE public_id=$1 AND user_id=$2`, publicID, userID)
-	return err
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var id int64
+	err = tx.QueryRow(ctx, `SELECT id FROM conversations WHERE public_id=$1 AND user_id=$2`, publicID, userID).Scan(&id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	// Billing rows reference the conversation without cascading. Keep the call
+	// log and only drop the link, otherwise deleting a real chat fails.
+	if _, err = tx.Exec(ctx, `UPDATE ai_call_logs SET conversation_id=NULL WHERE conversation_id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM conversations WHERE id=$1 AND user_id=$2`, id, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // DeleteConversationIfEmpty removes an abandoned conversation without risking

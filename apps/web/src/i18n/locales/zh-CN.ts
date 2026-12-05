@@ -479,6 +479,8 @@ const dictionary: Record<string, string> = {
     "common.selectModel": "选择模型",
     "common.newTask": "新任务",
     "common.history": "历史",
+    "common.confirmDeleteHistory": "确定删除这条历史记录吗？删除后无法恢复。",
+    "common.deleteFailed": "删除失败",
     "landing.apiDocs": "API 文档",
     "landing.login": "登录",
     "landing.start": "开始使用",

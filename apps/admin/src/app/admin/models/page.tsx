@@ -8,6 +8,7 @@ import { AdminPagination } from "@/components/AdminPagination";
 import { CHAT_PRICE_ROWS, displayCurrencyChoices, displayCurrencyValue, removeChatPriceValue, setChatBillingType, setChatPriceValue, setDisplayCurrency, withDisplayCurrency } from "@/lib/chat-price-rule";
 import { imageInterfaceType, withImageInterfaceType } from "@/lib/image-interface";
 import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedance, configureZexUploadProfile, clearMediaTemplateRuntime, clearTemplateConnection } from "@/lib/multimedia-templates";
+import { seedanceBillingLabel } from "@/lib/seedance-billing-label";
 
 // Keep lazy loading inside the form; suspending the page detaches its portal ref.
 const UpstreamIncludeEditor = dynamic(() => import("@/components/UpstreamIncludeEditor").then(module => module.UpstreamIncludeEditor), {
@@ -206,6 +207,17 @@ const inferSeedanceVariant = (
   if (text.includes("mini")) return "mini";
   if (text.includes("fast")) return "fast";
   return "standard";
+};
+
+const seedancePanelTitle = (modelName: string, runtimeRule?: Record<string, any>, selectedTemplateKey?: string) => {
+  const templateKey = String(runtimeRule?.template_key || selectedTemplateKey || "");
+  const template = MULTIMEDIA_TEMPLATES.find((item) => item.key === templateKey);
+  return seedanceBillingLabel({
+    modelName,
+    templateKey,
+    templateLabel: template?.label,
+    variantLabel: getSeedanceVariantConfig(inferSeedanceVariant(modelName, runtimeRule, templateKey)).label,
+  });
 };
 
 const buildSeedancePriceRule = (variant: SeedanceVariant) => {
@@ -3164,15 +3176,16 @@ export default function ModelsPage() {
           : templateKey.startsWith("newapi_seedance_")
             ? ["480p", "720p", "1080p"]
             : config.resolutions;
+      const billingLabel = seedancePanelTitle(form.new_api_model, parsedRuntimeRule, videoTemplateKey);
       const unsupportedResolution = schemaResolutions.find((resolution: string) => !resolutionAllowList.includes(resolution));
       if (unsupportedResolution) {
-        setErr(`Seedance 2.0 ${config.label} 不支持 ${unsupportedResolution}，请重新应用对应标准模板`);
+        setErr(`${billingLabel} 不支持 ${unsupportedResolution}，请重新应用对应标准模板`);
         return;
       }
       if (parsedPriceRule.billing_type === "dynamic" && parsedPriceRule.strategy === "seedance_2_tokens") {
         const defaultResolution = String(parsedPriceRule.default_resolution || "");
         if (!config.resolutions.includes(defaultResolution)) {
-          setErr(`Seedance 2.0 ${config.label} 默认分辨率必须是 ${config.resolutions.join(" / ")}`);
+          setErr(`${billingLabel} 默认分辨率必须是 ${config.resolutions.join(" / ")}`);
           return;
         }
         const invalidResolution = config.resolutions.find((resolution) => {
@@ -3182,7 +3195,7 @@ export default function ModelsPage() {
           return tokens <= 0 || withoutVideo <= 0 || withVideo <= 0;
         });
         if (invalidResolution) {
-          setErr(`Seedance 2.0 ${config.label} 的 ${invalidResolution} Token/秒及两档价格必须大于 0`);
+          setErr(`${billingLabel} 的 ${invalidResolution} Token/秒及两档价格必须大于 0`);
           return;
         }
       }
@@ -3190,7 +3203,7 @@ export default function ModelsPage() {
         ? parsedInputSchema.properties.generation_mode.enum.map(String)
         : [];
       if (!config.allowDraftTask && generationModes.includes("draft_task")) {
-        setErr("Seedance 2.0 Mini 不支持样片任务 ID，请重新应用 Mini 标准模板");
+        setErr(`${billingLabel} 不支持样片任务 ID，请重新应用 Mini 标准模板`);
         return;
       }
     }
@@ -5224,7 +5237,7 @@ export default function ModelsPage() {
                   <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
                     <div>
                       <div className="text-sm font-semibold text-gray-900">
-                        Seedance 2.0 {seedanceVariantConfig.label} 线路成本换算
+                        {seedancePanelTitle(form.new_api_model, currentRuntimeRule, videoTemplateKey)} 线路成本换算
                       </div>
                       <div className="mt-1 text-[11px] leading-5 text-gray-500">
                         这里填写上游人民币成本。用户扣费仍是算力：上游成本 ×（1 元换算算力）× 平台倍率。任务完成后优先按上游真实视频 Token 结算。

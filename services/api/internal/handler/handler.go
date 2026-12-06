@@ -63,6 +63,7 @@ type Handler struct {
 	emailOTP      *service.EmailOTPService
 	contentI18n   *service.ContentI18nService
 	canvases      *service.CanvasService
+	subscriptions *service.SubscriptionService
 	i18nBackfill  atomic.Bool
 	i18nUIWrite   sync.Mutex
 	documentCache documentTextCache
@@ -71,12 +72,13 @@ type Handler struct {
 func New(cfg *config.Config, auth *service.AuthService, wallet *service.WalletService, models *service.ModelService,
 	chat *service.ChatService, tasks *service.TaskService, works *service.WorksService, admin *service.AdminService,
 	billing *billing.Service, payment *service.PaymentService, ops *service.OpsService, gallery *service.GalleryService,
-	agents *service.AgentService, cacheClient *cache.Client, storageClient storage.Store, homeSvc *service.HomeService, presetSvc *service.PresetService, assetSvc *service.AssetService, roleTplSvc *service.RoleTemplateService, oauthSvc *service.OAuthService, captchaSvc *service.CaptchaService, emailOTPSvc *service.EmailOTPService, contentI18nSvc *service.ContentI18nService, canvasSvc *service.CanvasService) *Handler {
+	agents *service.AgentService, cacheClient *cache.Client, storageClient storage.Store, homeSvc *service.HomeService, presetSvc *service.PresetService, assetSvc *service.AssetService, roleTplSvc *service.RoleTemplateService, oauthSvc *service.OAuthService, captchaSvc *service.CaptchaService, emailOTPSvc *service.EmailOTPService, contentI18nSvc *service.ContentI18nService, canvasSvc *service.CanvasService, subscriptionSvc *service.SubscriptionService) *Handler {
 	return &Handler{
 		cfg: cfg, auth: auth, wallet: wallet, models: models, chat: chat, runtime: chat.RuntimeClient(),
 		tasks: tasks, works: works, admin: admin, billing: billing, payment: payment, ops: ops, gallery: gallery, agents: agents,
 		cache: cacheClient, storage: storageClient, home: homeSvc, presets: presetSvc, assets: assetSvc, roleTpl: roleTplSvc,
 		oauth: oauthSvc, captcha: captchaSvc, emailOTP: emailOTPSvc, contentI18n: contentI18nSvc, canvases: canvasSvc,
+		subscriptions: subscriptionSvc,
 	}
 }
 
@@ -123,6 +125,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 		api.GET("/system-configs/public", h.GetPublicSystemConfigs)
 		api.GET("/ui-translations", h.GetUITranslations)
 		api.GET("/payment/config", h.PaymentConfig)
+		api.GET("/subscription-plans", h.ListSubscriptionPlans)
 		api.POST("/payment/webhooks/generic", middleware.RateLimit(h.cache, "payment-webhook", 120, time.Minute, middleware.ClientIPIdentity), h.GenericPaymentWebhook)
 		api.POST("/payment/webhooks/stripe", middleware.RateLimit(h.cache, "stripe-webhook", 240, time.Minute, middleware.ClientIPIdentity), h.StripePaymentWebhook)
 		api.POST("/payment/webhooks/paypal", middleware.RateLimit(h.cache, "paypal-webhook", 240, time.Minute, middleware.ClientIPIdentity), h.PayPalPaymentWebhook)
@@ -177,6 +180,13 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.GET("/recharge/records", h.ListRechargeRecords)
 			auth.POST("/recharge/card", h.RedeemCard)
 			auth.POST("/payment/orders", h.CreatePaymentOrder)
+			auth.GET("/subscriptions/me", h.GetMySubscription)
+			auth.POST("/subscriptions/checkout", h.StartSubscriptionCheckout)
+			auth.POST("/subscriptions/change", h.ChangeSubscriptionPlan)
+			auth.POST("/subscriptions/revert-change", h.RevertSubscriptionChange)
+			auth.POST("/subscriptions/cancel", h.CancelSubscription)
+			auth.POST("/subscriptions/resume", h.ResumeSubscription)
+			auth.POST("/subscriptions/portal", h.SubscriptionPortal)
 			auth.GET("/payment/orders/:order_no", h.GetPaymentOrder)
 			auth.POST("/chat/conversations", h.CreateConversation)
 			auth.GET("/chat/conversations", h.ListConversations)
@@ -320,6 +330,11 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.GET("/works", h.AdminListWorks)
 			adm.GET("/orders", h.AdminListOrders)
 			adm.GET("/payment-packages", h.AdminListPaymentPackages)
+			adm.GET("/subscription-plans", h.AdminListSubscriptionPlans)
+			adm.POST("/subscription-plans", superAdminOnly, h.AdminUpsertSubscriptionPlan)
+			adm.GET("/subscriptions", h.AdminListSubscriptions)
+			adm.GET("/subscriptions/:id", h.AdminGetSubscription)
+			adm.POST("/subscriptions/:id/resync", superAdminOnly, h.AdminResyncSubscription)
 			adm.POST("/payment-packages", superAdminOnly, h.AdminCreatePaymentPackage)
 			adm.PATCH("/payment-packages/:id", superAdminOnly, h.AdminUpdatePaymentPackage)
 			adm.DELETE("/payment-packages/:id", superAdminOnly, h.AdminDeletePaymentPackage)
@@ -1169,6 +1184,11 @@ func (h *Handler) GenericPaymentWebhook(c *gin.Context) {
 func (h *Handler) StripePaymentWebhook(c *gin.Context) {
 	raw, ok := readPaymentWebhookBody(c, 1<<20)
 	if !ok {
+		return
+	}
+	// Subscription events share the endpoint and signing secret with one-time payments.
+	if h.subscriptions != nil && service.IsSubscriptionEvent(raw) {
+		h.handleSubscriptionWebhook(c, raw)
 		return
 	}
 	result, handled, err := h.payment.CompleteStripeWebhook(c.Request.Context(), raw, c.GetHeader("Stripe-Signature"))

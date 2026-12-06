@@ -59,6 +59,7 @@ func main() {
 	worksSvc := service.NewWorksService(pool)
 	adminSvc := service.NewAdminService(pool, billingSvc, cfg.AdminJWT)
 	paymentSvc := service.NewPaymentService(pool, billingSvc)
+	subscriptionSvc := service.NewSubscriptionService(pool, billingSvc, paymentSvc, cfg.BaseURL)
 	gallerySvc := service.NewGalleryService(pool)
 	homeSvc := service.NewHomeService(pool)
 	presetSvc := service.NewPresetService(pool)
@@ -116,13 +117,14 @@ func main() {
 	startExpiredWorksCleaner(ctx, worksSvc, storageClient)
 	agentSvc := service.NewAgentService(pool, billingSvc, qClient, storageClient)
 	startBillingReconciler(ctx, opsSvc, billingSvc, agentSvc)
+	startSubscriptionReconciler(ctx, subscriptionSvc)
 	if count, syncErr := contentI18nSvc.SyncCatalog(ctx, modelSvc, agentSvc); syncErr != nil {
 		log.Printf("warning: dynamic content translation catalog sync failed: %v", syncErr)
 	} else {
 		log.Printf("dynamic content translation catalog synced: %d entities", count)
 	}
 
-	h := handler.New(cfg, authSvc, walletSvc, modelSvc, chatSvc, taskSvc, worksSvc, adminSvc, billingSvc, paymentSvc, opsSvc, gallerySvc, agentSvc, cacheClient, storageClient, homeSvc, presetSvc, assetSvc, roleTplSvc, oauthSvc, captchaSvc, emailOTPSvc, contentI18nSvc, canvasSvc)
+	h := handler.New(cfg, authSvc, walletSvc, modelSvc, chatSvc, taskSvc, worksSvc, adminSvc, billingSvc, paymentSvc, opsSvc, gallerySvc, agentSvc, cacheClient, storageClient, homeSvc, presetSvc, assetSvc, roleTplSvc, oauthSvc, captchaSvc, emailOTPSvc, contentI18nSvc, canvasSvc, subscriptionSvc)
 
 	r := gin.New()
 	trustedProxies := []string{}
@@ -216,6 +218,31 @@ func startExpiredWorksCleaner(ctx context.Context, worksSvc *service.WorksServic
 		}
 		if n > 0 {
 			log.Printf("expired works cleanup removed %d items", n)
+		}
+	}
+	go func() {
+		run()
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	}()
+}
+
+// startSubscriptionReconciler grants due monthly windows of yearly subscriptions, repairs
+// grants missed because a webhook never arrived, and expires abandoned checkouts.
+func startSubscriptionReconciler(ctx context.Context, subscriptionSvc *service.SubscriptionService) {
+	run := func() {
+		if n, err := subscriptionSvc.ReconcileSubscriptions(ctx); err != nil {
+			log.Printf("subscription reconciliation failed: %v", err)
+		} else if n > 0 {
+			log.Printf("subscription reconciliation checked=%d", n)
 		}
 	}
 	go func() {

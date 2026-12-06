@@ -74,6 +74,7 @@ func TestTerminalFreezeReconciliationChargesOnlyRemainingCost(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
+	installLedgerSchema(t, pool)
 	svc := &OpsService{db: pool}
 	if count, err := svc.settleTerminalStateFreezes(ctx); err != nil || count != 3 {
 		t.Fatalf("reconciled %d freezes, err=%v", count, err)

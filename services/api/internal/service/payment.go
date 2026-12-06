@@ -562,17 +562,11 @@ func (s *PaymentService) completeOrder(ctx context.Context, orderNo, channel, pr
 	if _, err = tx.Exec(ctx, `INSERT INTO wallets (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`, userID); err != nil {
 		return nil, err
 	}
-	var balance float64
-	if err = tx.QueryRow(ctx, `SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance); err != nil {
-		return nil, err
-	}
-	newBalance := balance + credited
-	if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, userID); err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec(ctx, `
-		INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		VALUES ($1,'online_recharge','in',$2,$3,'order',$4,'在线充值')`, userID, credited, newBalance, orderNo); err != nil {
+	if _, err = billing.GrantTx(ctx, tx, billing.GrantInput{
+		UserID: userID, Amount: credited, Source: billing.SourcePackage,
+		GrantKey: "order:" + orderNo,
+		TxType:   "online_recharge", RefType: "order", RefID: orderNo, Remark: "在线充值",
+	}); err != nil {
 		return nil, err
 	}
 	if _, err = tx.Exec(ctx, `

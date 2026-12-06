@@ -492,32 +492,16 @@ func (s *WalletService) RedeemCardAtomic(ctx context.Context, userID int64, code
 		return 0, errors.New("卡密已使用或已失效")
 	}
 
-	var balance float64
-	err = tx.QueryRow(ctx, `SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			if _, err = tx.Exec(ctx, `INSERT INTO wallets (user_id, compute_balance) VALUES ($1, 0)`, userID); err != nil {
-				return 0, err
-			}
-			balance = 0
-		} else {
-			return 0, err
-		}
-	}
-
-	newBalance := balance + value
 	if _, err = tx.Exec(ctx,
 		`UPDATE recharge_cards SET status='used', used_by=$1, used_at=now() WHERE id=$2 AND status='unused'`,
 		userID, cardID); err != nil {
 		return 0, err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, userID); err != nil {
-		return 0, err
-	}
-	if _, err = tx.Exec(ctx,
-		`INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		 VALUES ($1,'card_recharge','in',$2,$3,'card',$4,'Card recharge')`,
-		userID, value, newBalance, hash); err != nil {
+	if _, err = billing.GrantTx(ctx, tx, billing.GrantInput{
+		UserID: userID, Amount: value, Source: billing.SourceCard,
+		GrantKey: fmt.Sprintf("card:%d", cardID),
+		TxType:   "card_recharge", RefType: "card", RefID: hash, Remark: "Card recharge",
+	}); err != nil {
 		return 0, err
 	}
 	if err = tx.Commit(ctx); err != nil {

@@ -167,6 +167,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.POST("/me/change-password", h.ChangePassword)
 			auth.POST("/auth/set-password", h.SetInitialPassword)
 			auth.GET("/wallet", h.GetWallet)
+			auth.GET("/wallet/credits", h.GetWalletCredits)
 			auth.GET("/wallet/transactions", h.ListTransactions)
 			auth.GET("/wallet/cash-transactions", h.ListCashTransactions)
 			auth.GET("/wallet/withdrawals", h.ListWithdrawals)
@@ -265,6 +266,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.PATCH("/users/:id/status", h.AdminSetUserStatus)
 			adm.GET("/users/:id/transactions", h.AdminListUserTransactions)
 			adm.GET("/users/:id/freezes", h.AdminListUserFreezes)
+			adm.GET("/users/:id/credit-lots", h.AdminListUserCreditLots)
 			adm.GET("/users/:id/works", h.AdminListUserWorks)
 			adm.GET("/users/:id/detail", h.AdminGetUserDetail)
 			adm.PATCH("/users/:id", superAdminOnly, h.AdminUpdateUser)
@@ -938,6 +940,17 @@ func (h *Handler) GetWallet(c *gin.Context) {
 		return
 	}
 	util.OK(c, w)
+}
+
+// GetWalletCredits returns the user's usable credits grouped by source, the soonest
+// expiry and any outstanding debt.
+func (h *Handler) GetWalletCredits(c *gin.Context) {
+	summary, err := h.billing.Summary(c.Request.Context(), c.GetInt64("user_id"))
+	if err != nil {
+		util.InternalError(c, err.Error())
+		return
+	}
+	util.OK(c, summary)
 }
 
 func (h *Handler) ListTransactions(c *gin.Context) {
@@ -5828,9 +5841,21 @@ func (h *Handler) AdminAdjustBalance(c *gin.Context) {
 		Amount  float64 `json:"amount"`
 		Remark  string  `json:"remark"`
 		Account string  `json:"account"`
+		// ExpiresAt optionally limits credited compute to a date (RFC 3339 or YYYY-MM-DD,
+		// end of that day UTC). Without it, credited compute never expires.
+		ExpiresAt string `json:"expires_at"`
 	}
 	c.ShouldBindJSON(&req)
-	if err := h.admin.AdjustAccountBalance(c.Request.Context(), id, req.Account, req.Amount, req.Remark); err != nil {
+	var expiresAt *time.Time
+	if raw := strings.TrimSpace(req.ExpiresAt); raw != "" {
+		parsed, err := parseCreditExpiry(raw)
+		if err != nil {
+			util.BadRequest(c, "有效期格式错误")
+			return
+		}
+		expiresAt = &parsed
+	}
+	if err := h.admin.AdjustAccountBalanceWithExpiry(c.Request.Context(), id, req.Account, req.Amount, req.Remark, expiresAt); err != nil {
 		util.InternalError(c, err.Error())
 		return
 	}
@@ -5840,6 +5865,29 @@ func (h *Handler) AdminAdjustBalance(c *gin.Context) {
 	}
 	h.admin.LogOperation(c.Request.Context(), c.GetInt64("admin_id"), "adjust_balance", "user", fmt.Sprintf("%d", id), map[string]interface{}{"amount": req.Amount, "account": account})
 	util.OK(c, nil)
+}
+
+// parseCreditExpiry accepts RFC 3339 or a plain date, which means the end of that day (UTC).
+func parseCreditExpiry(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+	day, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return day.Add(24*time.Hour - time.Second), nil
+}
+
+// AdminListUserCreditLots lists all of a user's credit lots, including closed ones.
+func (h *Handler) AdminListUserCreditLots(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	lots, err := h.billing.ListLots(c.Request.Context(), id, true)
+	if err != nil {
+		util.InternalError(c, err.Error())
+		return
+	}
+	util.OK(c, map[string]interface{}{"items": lots})
 }
 
 func (h *Handler) AdminSetUserStatus(c *gin.Context) {

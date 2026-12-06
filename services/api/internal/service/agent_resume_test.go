@@ -9,6 +9,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/starai/api/internal/billing"
+	"github.com/starai/api/internal/testsupport"
 )
 
 func comicResumeFixture() (map[string]interface{}, map[string]interface{}) {
@@ -92,6 +93,7 @@ func TestComicResumeDatabaseBillingAndModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	installLedgerSchema(t, pool)
 	inputs, outputs := comicResumeFixture()
 	inputs["segment_duration_sec"] = 6
 	_, err = pool.Exec(ctx, `INSERT INTO workflow_projects(public_id,user_id,workflow_id,inputs,outputs) VALUES ('resume',1,1,$1,$2)`, mustAgentJSON(inputs), mustAgentJSON(outputs))
@@ -155,6 +157,9 @@ func TestComicResumeDatabaseBillingAndModels(t *testing.T) {
 		t.Fatal("missing video accepted disabled model")
 	}
 	if _, err := pool.Exec(ctx, `UPDATE wallets SET compute_balance=100`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, testsupport.AdoptLegacySQL); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.retryProject(ctx, 1, "resume", map[string]string{"video_model_code": "new_video"}); err == nil {

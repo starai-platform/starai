@@ -125,18 +125,12 @@ func (s *AuthService) grantSignupBonusTx(ctx context.Context, tx pgx.Tx, userID 
 	if json.Unmarshal(raw, &bonus) != nil || bonus <= 0 {
 		return nil
 	}
-	var balance float64
-	if err := tx.QueryRow(ctx, `SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance); err != nil {
-		return err
-	}
-	newBalance := balance + bonus
-	if _, err := tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, userID); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		VALUES ($1,'signup_bonus','in',$2,$3,'user',$4,'注册赠送算力')`,
-		userID, bonus, newBalance, fmt.Sprintf("%d", userID))
+	ref := fmt.Sprintf("%d", userID)
+	_, err := billing.GrantTx(ctx, tx, billing.GrantInput{
+		UserID: userID, Amount: bonus, Source: billing.SourceSignupBonus,
+		GrantKey: "signup_bonus:" + ref,
+		TxType:   "signup_bonus", RefType: "user", RefID: ref, Remark: "注册赠送算力",
+	})
 	return err
 }
 

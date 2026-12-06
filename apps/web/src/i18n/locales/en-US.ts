@@ -1293,4 +1293,24 @@ Object.assign(dictionary, {
   "video.mentionInvalid": "References {references} are unavailable. Choose media in the current mode again."
 });
 
+Object.assign(dictionary, {
+  "wallet.credits.title": "Available credits",
+  "wallet.credits.order": "Usage order: subscription credits first, then by earliest expiry; credits that never expire are used last",
+  "wallet.credits.empty": "No credits available",
+  "wallet.credits.nextExpiry": "{amount} credits expire on {date}",
+  "wallet.credits.debt": "{amount} credits outstanding: they will be deducted from your next top-up",
+  "wallet.credits.source.subscription": "Subscription",
+  "wallet.credits.source.package": "Credit pack",
+  "wallet.credits.source.signup_bonus": "Sign-up bonus",
+  "wallet.credits.source.card": "Gift card",
+  "wallet.credits.source.checkin": "Check-in",
+  "wallet.credits.source.referral": "Referral reward",
+  "wallet.credits.source.admin": "Granted by admin",
+  "wallet.credits.source.balance": "General balance",
+  "wallet.tx.credit_expire": "Credits expired",
+  "wallet.tx.credit_void": "Subscription credits ended",
+  "wallet.tx.subscription_grant": "Subscription credits",
+  "wallet.tx.subscription_upgrade": "Upgrade top-up"
+});
+
 export default dictionary;

@@ -1013,4 +1013,24 @@ Object.assign(dictionary, {
   "video.mentionInvalid": "参照 {references} は無効です。現在のモードの素材を選び直してください。"
 });
 
+Object.assign(dictionary, {
+  "wallet.credits.title": "利用可能なポイント",
+  "wallet.credits.order": "消費順：サブスクリプションのポイントが優先され、次に有効期限の早い順、期限のないポイントは最後に使われます",
+  "wallet.credits.empty": "利用可能なポイントはありません",
+  "wallet.credits.nextExpiry": "{amount} ポイントが {date} に失効します",
+  "wallet.credits.debt": "未精算 {amount} ポイント：次回のチャージから差し引かれます",
+  "wallet.credits.source.subscription": "サブスクリプション",
+  "wallet.credits.source.package": "チャージパック",
+  "wallet.credits.source.signup_bonus": "登録特典",
+  "wallet.credits.source.card": "ギフトカード",
+  "wallet.credits.source.checkin": "チェックイン",
+  "wallet.credits.source.referral": "紹介報酬",
+  "wallet.credits.source.admin": "運営からの付与",
+  "wallet.credits.source.balance": "通常残高",
+  "wallet.tx.credit_expire": "ポイント失効",
+  "wallet.tx.credit_void": "サブスクリプションポイント終了",
+  "wallet.tx.subscription_grant": "サブスクリプション付与",
+  "wallet.tx.subscription_upgrade": "アップグレード差額付与"
+});
+
 export default dictionary;

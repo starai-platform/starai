@@ -1181,4 +1181,24 @@ Object.assign(dictionary, {
   "video.mentionInvalid": "素材引用 {references} 已失效，请重新选择当前组合中的素材"
 });
 
+Object.assign(dictionary, {
+  "wallet.credits.title": "可用算力明细",
+  "wallet.credits.order": "扣点顺序：订阅算力优先，其次按到期时间先后，永不过期的最后使用",
+  "wallet.credits.empty": "暂无可用算力",
+  "wallet.credits.nextExpiry": "{amount} 算力将于 {date} 到期",
+  "wallet.credits.debt": "待抵扣 {amount} 算力：下次入账时会先抵扣这部分",
+  "wallet.credits.source.subscription": "订阅",
+  "wallet.credits.source.package": "充值包",
+  "wallet.credits.source.signup_bonus": "注册赠送",
+  "wallet.credits.source.card": "卡密",
+  "wallet.credits.source.checkin": "签到",
+  "wallet.credits.source.referral": "推荐奖励",
+  "wallet.credits.source.admin": "后台赠送",
+  "wallet.credits.source.balance": "通用余额",
+  "wallet.tx.credit_expire": "算力过期",
+  "wallet.tx.credit_void": "订阅算力作废",
+  "wallet.tx.subscription_grant": "订阅发放",
+  "wallet.tx.subscription_upgrade": "升级补发"
+});
+
 export default dictionary;

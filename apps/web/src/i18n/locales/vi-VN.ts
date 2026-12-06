@@ -1013,4 +1013,24 @@ Object.assign(dictionary, {
   "video.mentionInvalid": "Tham chiếu {references} không còn khả dụng. Hãy chọn lại tư liệu trong chế độ hiện tại."
 });
 
+Object.assign(dictionary, {
+  "wallet.credits.title": "Tín dụng khả dụng",
+  "wallet.credits.order": "Thứ tự sử dụng: tín dụng gói đăng ký trước, sau đó theo hạn sớm nhất; tín dụng không hết hạn được dùng sau cùng",
+  "wallet.credits.empty": "Không có tín dụng khả dụng",
+  "wallet.credits.nextExpiry": "{amount} tín dụng sẽ hết hạn vào {date}",
+  "wallet.credits.debt": "Còn nợ {amount} tín dụng: sẽ được trừ vào lần nạp tiếp theo",
+  "wallet.credits.source.subscription": "Gói đăng ký",
+  "wallet.credits.source.package": "Gói nạp",
+  "wallet.credits.source.signup_bonus": "Thưởng đăng ký",
+  "wallet.credits.source.card": "Thẻ nạp",
+  "wallet.credits.source.checkin": "Điểm danh",
+  "wallet.credits.source.referral": "Thưởng giới thiệu",
+  "wallet.credits.source.admin": "Quản trị viên tặng",
+  "wallet.credits.source.balance": "Số dư chung",
+  "wallet.tx.credit_expire": "Tín dụng hết hạn",
+  "wallet.tx.credit_void": "Kết thúc tín dụng gói đăng ký",
+  "wallet.tx.subscription_grant": "Cấp tín dụng gói đăng ký",
+  "wallet.tx.subscription_upgrade": "Bù chênh lệch nâng cấp"
+});
+
 export default dictionary;

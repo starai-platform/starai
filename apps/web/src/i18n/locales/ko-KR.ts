@@ -1013,4 +1013,24 @@ Object.assign(dictionary, {
   "video.mentionInvalid": "참조 {references}을(를) 사용할 수 없습니다. 현재 모드의 소재를 다시 선택하세요."
 });
 
+Object.assign(dictionary, {
+  "wallet.credits.title": "사용 가능한 크레딧",
+  "wallet.credits.order": "사용 순서: 구독 크레딧 우선, 그다음 만료일이 빠른 순서, 만료되지 않는 크레딧은 마지막에 사용됩니다",
+  "wallet.credits.empty": "사용 가능한 크레딧이 없습니다",
+  "wallet.credits.nextExpiry": "{amount} 크레딧이 {date}에 만료됩니다",
+  "wallet.credits.debt": "미정산 {amount} 크레딧: 다음 충전 시 먼저 차감됩니다",
+  "wallet.credits.source.subscription": "구독",
+  "wallet.credits.source.package": "충전 패키지",
+  "wallet.credits.source.signup_bonus": "가입 보너스",
+  "wallet.credits.source.card": "충전 카드",
+  "wallet.credits.source.checkin": "출석 체크",
+  "wallet.credits.source.referral": "추천 보상",
+  "wallet.credits.source.admin": "관리자 지급",
+  "wallet.credits.source.balance": "일반 잔액",
+  "wallet.tx.credit_expire": "크레딧 만료",
+  "wallet.tx.credit_void": "구독 크레딧 종료",
+  "wallet.tx.subscription_grant": "구독 지급",
+  "wallet.tx.subscription_upgrade": "업그레이드 차액 지급"
+});
+
 export default dictionary;

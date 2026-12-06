@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { RechargeModal } from "@/components/RechargeModal";
+import { CreditLotsCard } from "@/components/wallet/CreditLotsCard";
 import { withdrawalStatusLabel } from "@/lib/clientIssueFixes";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { CashTransaction, ReferralChild, ReferralSummary, Wallet, WalletTransaction, WithdrawalRequest } from "@starai/shared-types";
@@ -15,6 +16,10 @@ const TX_LABELS: Record<string, string> = {
   admin_adjust: "管理员调整",
   daily_checkin: "每日签到",
   signup_bonus: "注册赠送",
+  credit_expire: "算力过期",
+  credit_void: "订阅算力作废",
+  subscription_grant: "订阅发放",
+  subscription_upgrade: "升级补发",
   referral_reward: "推荐奖励",
   withdrawal_refund: "提现退回",
   chat_usage: "对话消费",
@@ -54,9 +59,11 @@ export default function WalletPage() {
   const [withdrawError, setWithdrawError] = useState("");
   const [page, setPage] = useState(1);
   const [totals, setTotals] = useState({ compute: 0, cash: 0, withdrawals: 0 });
+  const [creditsKey, setCreditsKey] = useState(0);
 
   const load = (nextPage = page) => {
     api<Wallet>("/api/wallet").then(setWallet);
+    setCreditsKey((key) => key + 1);
     api<{ items: WalletTransaction[]; total?: number }>(`/api/wallet/transactions?page=${nextPage}&page_size=${PAGE_SIZE}`).then((r) => {
       setTransactions(r.items || []);
       setTotals((current) => ({ ...current, compute: r.total || 0 }));
@@ -201,6 +208,8 @@ export default function WalletPage() {
           <div className="mt-2 text-sm text-gray-500">{ts("可以申请提现")}</div>
         </div>
       </div>
+
+      <CreditLotsCard refreshKey={creditsKey} />
 
       <div className="soft-card mb-6 p-5">
         <div className="mb-3 flex items-center justify-between gap-3">
@@ -354,7 +363,7 @@ function Info({ label, value }: { label: string; value: string }) {
 }
 
 function TransactionList({ items, cash }: { items: WalletTransaction[]; cash?: boolean }) {
-  const { ts } = useI18n();
+  const { ts, td } = useI18n();
   return (
     <div className="soft-card divide-y">
       {items.length === 0 ? (
@@ -363,7 +372,7 @@ function TransactionList({ items, cash }: { items: WalletTransaction[]; cash?: b
         items.map((tx) => (
           <div key={tx.id} className="flex items-center justify-between gap-3 px-5 py-4">
             <div className="min-w-0 flex-1">
-              <div className="break-words text-sm font-medium">{tx.display_name || tx.remark || ts(TX_LABELS[tx.type] || tx.type)}</div>
+              <div className="break-words text-sm font-medium">{tx.display_name || tx.remark || td(`wallet.tx.${tx.type}`, ts(TX_LABELS[tx.type] || tx.type))}</div>
               <div className="mt-0.5 text-xs text-gray-400">{new Date(tx.created_at).toLocaleString("zh-CN", { hour12: false })}</div>
             </div>
             <div className={`text-sm font-semibold ${tx.direction === "in" ? "text-primary" : "text-gray-700"}`}>

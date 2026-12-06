@@ -44,11 +44,19 @@
 
 ### D2. 数据模型
 
-- **`credit_lots`（新表）**：`id`、`user_id`、`source`（subscription、package、signup_bonus、card、checkin、referral、admin、balance）、`amount`（入账数量）、`remaining`（可用数量，不含冻结）、`frozen`（被冻结的数量）、`expires_at`（为空表示永不过期）、`ref_type`、`ref_id`（关联业务单号，和 `source` 一起做唯一约束，保证入账幂等）、`status`（active、expired、voided）、时间戳。
+- **`credit_lots`（新表）**：`id`、`user_id`、`source`（subscription、package、signup_bonus、card、checkin、referral、admin、balance）、`amount`（入账数量）、`remaining`（可用数量，不含冻结）、`frozen`（被冻结的数量）、`expires_at`（为空表示永不过期）、`ref_type`、`ref_id`（关联业务单号）、`grant_key`（可空；非空时唯一，用于入账幂等，例如在线充值用 `order:<订单号>`、订阅用 `sub:<账单号>:m<月份>`）、`status`（active、expired、voided）、时间戳。
+  - 实现说明：幂等键单独成列（`grant_key`），而不是 `source + ref_id` 联合唯一。原因是现有后台调整等入账的 `ref_id` 不唯一（例如都用用户 ID），联合唯一会误拦正常的重复调整。
 - **`balance_freeze_allocations`（新表）**：`freeze_id`、`lot_id`、`amount`、`seq`。记录每笔冻结具体锁定了哪些批次的多少额度；`seq` 是动用顺序，退回时按它倒序处理。
 - **`wallets.compute_balance` 和 `frozen_compute` 保留**，作为汇总缓存，由账本函数在同一个事务中维护，满足 `compute_balance = Σ(remaining + frozen)` 和 `frozen_compute = Σ frozen`（只统计 active 批次）。现有大量读余额的地方（钱包页、后台、运营看板）都不用改。账本一致性检查 `CountLedgerMismatches` 增加这两条等式的校验。
   - 备选：去掉汇总字段，每次读余额都实时求和。读取点太多，否决。
 - **`wallet_transactions` 增加可空列 `lot_id`**：入账、过期、作废这类单批次流水直接记录批次；冻结结算类流水通过 allocations 表关联到批次。
+- **`credit_lot_movements`（新表，实现中补充）**：批次级流水，记录每个批次的入账、补欠额、消耗、直接扣费、欠额、过期、作废和改投（含原批次和目标批次）。钱包流水 `wallet_transactions` 只记余额变化，批次去向在这里可查，满足 spec 中"改投须留流水"的要求。
+
+实现中补充的账本函数（D1 的函数清单之外）：
+- `ledger_settle_freeze` / `ledger_release_freeze`：按冻结记录 ID 结算或释放，供运营兜底任务（`operational_guard.go`）使用。
+- `ledger_charge_from_freeze`：从冻结中分段扣费，供工作流逐步确认的分段结算（worker `chargeStepBilling`）使用。
+- `ledger_close_lot`：过期和作废共用的实现（D6 中的 `ledger_expire_lot` / `ledger_void_lot` 即它的两种状态）。
+- `ledger_adopt_legacy`：把直接写入 `wallets` / `balance_freezes` 的旧数据并入通用余额批次（见 Migration Plan）。
 
 ### D3. 扣点顺序
 
@@ -79,7 +87,7 @@
 
 ### D6. 过期与作废
 
-- **过期任务**：放在 worker 的 asynq 定时调度器里，每 5 分钟扫描 `expires_at <= now()` 的 active 批次，逐个调用 `ledger_expire_lot`：把 `remaining` 清零并写一条过期流水，状态改为 expired。被冻结的部分（`frozen`）不动，等对应任务结算或释放时按 D5 改投。这个调度器后续也给订阅的按月发点使用。
+- **过期任务**：放在 worker 的 asynq 定时调度器里（`services/worker/cmd/worker/periodic.go`），每 5 分钟扫描 `expires_at <= now()` 的 active 批次，逐个调用 `ledger_close_lot(..., 'expired', ...)`：把 `remaining` 清零并写一条过期流水，状态改为 expired。被冻结的部分（`frozen`）不动，等对应任务结算或释放时按 D5 改投。这个调度器后续也给订阅的按月发点使用。
 - **作废**：`ledger_void_lot`，供订阅当期结束时调用，处理方式和过期相同，状态改为 voided。
 - 冻结时会顺带跳过已经到期但还没被扫描到的批次，避免依赖定时任务是否及时。
 
@@ -97,7 +105,7 @@
 ## Migration Plan
 
 1. 新增迁移（编号从 156 起）：建 `credit_lots`、`balance_freeze_allocations` 两张表；`wallet_transactions` 增加 `lot_id`；创建账本函数；更新 `checksums.sha256`。
-2. 测试环境上线前，把现有余额清零或重置（见 proposal），不写存量数据转换脚本。
+2. 现有余额（实现中调整）：迁移最后对所有有余额或有冻结的钱包调用 `ledger_adopt_legacy`，把余额并入该用户的通用余额批次（永不过期），未结算的冻结由通用余额批次承担。这样开发库、测试库和已有测试夹具都直接满足账本等式，**测试环境不再需要清零或重置余额**。它不是正式的存量迁移设计：现有余额统一视为永不过期，不区分原来的来源。
 3. 按 Context 中列出的写入点，逐个改为调用账本函数，并同步改造 worker 的两个结算函数。
 4. 回滚：迁移的 down 脚本删除函数、表和列，代码回退到上一个版本。项目尚未上线，没有需要保留的生产数据。
 

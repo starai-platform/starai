@@ -40,6 +40,7 @@
 - **为什么**：Stripe 的 Price 建好后不能修改，日元含税、美元不含税这类税务设置（`tax_behavior`）也在 Price 上，在 Stripe 后台建最直观，平台不用重复实现这套逻辑。
 - **备选**：在平台填金额，由平台调用 API 自动创建 Price。这样要处理"改价就要建新 Price、旧订阅怎么办"等问题，代码更多，以后需要时再做。
 - **修改点数**：只影响之后的发点，已经发出的批次不变（与 proposal 一致）。
+- **调价（实现中补充）**：价格表增加 `is_current`。管理员把某币种换成新的 Price ID 时，旧价格不删除，只标记为非当前：新购买只用当前价格；老订阅继续按旧价格续费，续费账单的 Price ID 仍能对应到这个套餐并照常发点。订阅表记录它在 Stripe 上实际使用的 `stripe_price_id`，"下次扣款金额"按实际价格显示。产品规划中有"公测 4 周后调价"的预案，所以这一点必须支持。
 
 ### D3. 订阅与发点记录
 
@@ -58,7 +59,7 @@
 ### D4. 发点窗口：月付按周期，年付按月
 
 - **月付**：`invoice.paid` 到达时，发放当月套餐的每月算力，有效期到本期结束（`current_period_end`）。
-- **年付**：`invoice.paid` 到达时，立即发放第 1 个月的算力，有效期到"周期开始 + 1 个月"。第 2 到第 12 个月由定时任务按月补发：任务每小时扫描一次，找出生效中的年付订阅中"本月窗口已经开始但还没发放"的记录并发放。每个窗口的 `grant_key` 固定为 `<账单号>:m<序号>`。月份按自然日对齐，遇到月底没有对应日期时，取当月最后一天。
+- **年付**：`invoice.paid` 到达时，立即发放第 1 个月的算力，有效期到"周期开始 + 1 个月"。第 2 到第 12 个月由定时任务按月补发：任务每小时扫描一次（实现中放在 API 进程，见下方"实现说明"），找出生效中的年付订阅中"本月窗口已经开始但还没发放"的记录并发放。每个窗口的 `grant_key` 固定为 `<账单号>:m<序号>`。月份按自然日对齐，遇到月底没有对应日期时，取当月最后一天。
 - 订阅为 `suspended` 或 `expired` 时，定时任务不发放。
 
 ### D5. 升级：立即生效、立即收费、补发差额
@@ -70,9 +71,10 @@
 
 ### D6. 降级：下期生效
 
-- 平台调用 Stripe 更新订阅的价格，参数为 `proration_behavior=none`，不补差也不退款。Stripe 从下一张续费账单开始按新价格收费。
-- 平台把新套餐记到 `pending_plan_id`，当期的 `plan_id` 和算力不变。下一张 `subscription_cycle` 账单的 `invoice.paid` 到达时，把 `pending_plan_id` 切换为 `plan_id`，再按新套餐发点。
-- 下期生效前，用户可以撤销降级（把 Stripe 价格改回去，并清空 `pending_plan_id`）。
+- 平台用 **Stripe Subscription Schedule** 安排下期变更（实现中由"直接改价格 + `proration_behavior=none`"调整而来）：第 1 阶段保持当前价格到本期结束，第 2 阶段从下一期开始使用新价格，之后释放计划（`end_behavior=release`）。不补差也不退款。
+  - 调整原因：直接修改订阅价格时，如果计费周期也变了（月付和年付互切），Stripe 会重置计费周期并立即开出账单，无法做到"下期生效"；用 Schedule 后降级和切换周期走同一条路径。
+- 平台把新套餐记到 `pending_plan_id`，并记录 `stripe_schedule_id`；当期的 `plan_id` 和算力不变。下一张 `subscription_cycle` 账单的 `invoice.paid` 到达时，按账单上的价格切换 `plan_id` 并清空 `pending_plan_id`，再按新套餐发点。
+- 下期生效前，用户可以撤销降级：释放 Schedule（订阅保持当前价格），并清空 `pending_plan_id`。升级或取消时如有未生效的 Schedule，先释放它。
 
 ### D7. 续费失败（无宽限期）与恢复
 
@@ -103,7 +105,15 @@
 
 ### D11. 和账本的对接
 
-只使用两个接口：`Grant(user, amount, source=subscription, expires_at, ref=grant_key)` 和 `VoidLot(lot_id)`。在 `add-credit-lots` 完成之前，订阅服务通过 Go 接口依赖账本，测试中用假实现。
+只使用两个接口：`Grant(user, amount, source=subscription, expires_at, ref=grant_key)` 和 `VoidLot(lot_id)`。实现时 `add-credit-lots` 已经完成，所以订阅服务直接使用真实账本（`billing.GrantTx` 在订阅的同一个事务中入账），测试也跑在真实账本上，不再需要假实现。
+
+### 实现说明（与原设计的差异）
+
+1. **定时任务放在 API 进程**：年付按月发点、漏发核对、清理超时结账由 API 进程每小时运行一次（`cmd/api/main.go` 的 `startSubscriptionReconciler`），而不是放在 Worker。原因：Stripe 客户端和订阅服务都在 API 模块中，Worker 是独立的 Go 模块，放在 Worker 需要复制一份 Stripe 逻辑。账本过期任务仍在 Worker（D6 of add-credit-lots）。
+2. **降级和切换周期改用 Subscription Schedule**（见 D6）。
+3. **价格历史**（见 D2）。
+4. **直接使用真实账本**（见 D11）。
+5. **结账返回地址**：优先使用 `BASE_URL`；未配置时使用请求来源（Origin），取消后返回 `/app/plans`。
 
 ## Risks / Trade-offs
 

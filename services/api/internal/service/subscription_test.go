@@ -307,7 +307,7 @@ func TestPlanPurchaseStartsNowOrQueues(t *testing.T) {
 		t.Fatalf("lots = %+v", lots)
 	}
 
-	// 有效期内再次购买顺延；顺延的购买也立即到账
+	// 有效期内再次购买顺延；顺延的购买开始前不发放算力
 	e.at(t0.Add(23 * 24 * time.Hour))
 	e.buy(user, std, PlanTermMonth)
 	v = e.view(user)
@@ -320,14 +320,66 @@ func TestPlanPurchaseStartsNowOrQueues(t *testing.T) {
 	if v.MembershipEndsAt == nil || !v.MembershipEndsAt.Equal(end2) || !v.Preview.Extends || !v.Preview.StartsAt.Equal(end2) {
 		t.Fatalf("membership end %v, preview %+v", v.MembershipEndsAt, v.Preview)
 	}
+	if len(v.Upcoming) != 1 || v.Upcoming[0].PlanName != "Standard" || !v.Upcoming[0].WindowStart.Equal(end1) {
+		t.Fatalf("upcoming = %+v", v.Upcoming)
+	}
+	if lots := e.subLots(user); len(lots) != 1 {
+		t.Fatalf("queued purchase granted at payment: %+v", lots)
+	}
+	e.at(end1.Add(-time.Minute))
+	e.grantDue()
+	if lots := e.subLots(user); len(lots) != 1 {
+		t.Fatalf("queued purchase granted before it starts: %+v", lots)
+	}
+
+	// 顺延的购买开始时发放第 1 个月
+	e.at(end1.Add(time.Minute))
+	if v = e.view(user); v.Current == nil || v.Current.Plan.Code != std.Code || len(v.Queued) != 0 {
+		t.Fatalf("after the first month: %+v", v.Current)
+	}
+	e.grantDue()
 	lots := e.subLots(user)
 	if len(lots) != 2 || lots[1].Remaining != 3000 || !lots[1].Expires.Equal(end2) {
 		t.Fatalf("lots = %+v", lots)
 	}
+}
+
+// 顺延的年付：开始前一个月都不发放，也不计入可用算力；开始后按月发放。
+func TestPlanQueuedAnnualWaitsForStart(t *testing.T) {
+	t0 := planFuture(time.March, 3)
+	e := newPlanEnv(t, t0)
+	pro := e.plan("Pro", 1, 3000, 10, nil)
+	maxPlan := e.plan("Max", 2, 6000, 20, planPrice(200))
+	user := e.user()
+	e.buy(user, pro, PlanTermMonth)
+	e.at(t0.Add(time.Hour))
+	e.buy(user, maxPlan, PlanTermYear)
+	end1 := addMonthsClamped(t0, 1)
+
+	if lots := e.subLots(user); len(lots) != 1 || lots[0].Remaining != 3000 {
+		t.Fatalf("lots before the annual purchase starts = %+v", lots)
+	}
+	summary, err := e.b.Summary(e.ctx, user)
+	if err != nil || summary.BySource[billing.SourceSubscription] != 3000 {
+		t.Fatalf("plan credits before the annual purchase starts = %v, %v", summary.BySource, err)
+	}
+	v := e.view(user)
+	if len(v.Upcoming) != 12 || !v.Upcoming[0].WindowStart.Equal(end1) || v.Upcoming[0].Credits != 6000 {
+		t.Fatalf("upcoming = %+v", v.Upcoming)
+	}
+	e.grantDue()
+	if lots := e.subLots(user); len(lots) != 1 {
+		t.Fatalf("annual purchase granted before it starts: %+v", lots)
+	}
 
 	e.at(end1.Add(time.Minute))
-	if v = e.view(user); v.Current == nil || v.Current.Plan.Code != std.Code || len(v.Queued) != 0 {
-		t.Fatalf("after the first month: %+v", v.Current)
+	e.grantDue()
+	lots := e.subLots(user)
+	if len(lots) != 2 || lots[1].Remaining != 6000 || !lots[1].Expires.Equal(addMonthsClamped(end1, 1)) {
+		t.Fatalf("lots after the annual purchase starts = %+v", lots)
+	}
+	if rows := e.grantRows(user); len(rows) != 13 || !rows[1].Granted || rows[2].Granted {
+		t.Fatalf("grant rows = %+v", rows)
 	}
 }
 
@@ -473,8 +525,9 @@ func TestPlanUpgradeMonthly(t *testing.T) {
 	if order.Amount != 10 || order.OrderType != OrderTypePlanUpgrade || order.PlanName != "Standard" {
 		t.Fatalf("upgrade order = %+v", order)
 	}
+	// The queued purchase has no lot yet: the top-up follows the current month's lot.
 	lots := e.subLots(user)
-	if len(lots) != 3 || lots[2].Remaining != 2000 || !lots[2].Expires.Equal(end1) {
+	if len(lots) != 2 || lots[1].Remaining != 2000 || !lots[1].Expires.Equal(end1) {
 		t.Fatalf("lots = %+v", lots)
 	}
 	v := e.view(user)
@@ -493,8 +546,12 @@ func TestPlanUpgradeMonthly(t *testing.T) {
 		t.Fatalf("downgrade through upgrade: %v", err)
 	}
 	e.at(end1.Add(time.Minute))
+	e.grantDue()
 	if v = e.view(user); v.Current.Plan.Code != basic.Code || v.Current.Credits != 1000 {
 		t.Fatalf("queued purchase after start = %+v", v.Current)
+	}
+	if lots = e.subLots(user); len(lots) != 3 || lots[2].Remaining != 1000 || !lots[2].Expires.Equal(addMonthsClamped(end1, 1)) {
+		t.Fatalf("queued purchase lot = %+v", lots)
 	}
 }
 
@@ -678,6 +735,10 @@ func TestPlanConcurrentPurchasesQueue(t *testing.T) {
 	first, second := v.Purchases[1], v.Purchases[0]
 	if !first.StartsAt.Equal(t0) || !second.StartsAt.Equal(first.EndsAt) {
 		t.Fatalf("purchases overlap: %v-%v and %v-%v", first.StartsAt, first.EndsAt, second.StartsAt, second.EndsAt)
+	}
+	// Only the purchase that started is granted.
+	if lots := e.subLots(user); len(lots) != 1 || lots[0].Remaining != 1000 {
+		t.Fatalf("lots = %+v", lots)
 	}
 }
 

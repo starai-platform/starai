@@ -236,8 +236,9 @@ func startExpiredWorksCleaner(ctx context.Context, worksSvc *service.WorksServic
 }
 
 // startPlanScheduler grants the monthly credits of plan purchases whose month has started
-// and sends the reminders for plans that end within 3 days. It runs every 5 minutes;
-// grants and reminders are idempotent, so several API instances can run it.
+// and sends the reminders for plans that end within 3 days. It runs every minute, so a
+// queued purchase's credits arrive soon after it starts; grants and reminders are
+// idempotent, so several API instances can run it.
 func startPlanScheduler(ctx context.Context, subscriptionSvc *service.SubscriptionService) {
 	run := func() {
 		granted, reminded, err := subscriptionSvc.RunScheduled(ctx)
@@ -250,7 +251,7 @@ func startPlanScheduler(ctx context.Context, subscriptionSvc *service.Subscripti
 	}
 	go func() {
 		run()
-		ticker := time.NewTicker(5 * time.Minute)
+		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
 			select {

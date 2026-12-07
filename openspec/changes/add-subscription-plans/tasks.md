@@ -16,9 +16,9 @@
 - [x] 2.1 套餐管理：增删改查、上下架、字段校验（价格和算力大于 0，年付价格可空），保存时记录操作日志。验证：测试覆盖"不填年付价格就不提供年付""下架的套餐不能购买"。
 - [x] 2.2 套餐下单：按套餐配置计算金额，支持 Stripe、PayPal、通用支付和开发环境的模拟支付，不受充值金额上下限限制；商品名和返回地址按 D1 处理。验证：测试覆盖服务端定价、套餐已下架或没有年付价格时拒绝，以及 Stripe 下单参数（指向模拟 Stripe 服务）。
   - 实现说明：`TestPlanOrderThroughStripeCheckout` 用模拟 Stripe 服务校验金额、商品名和返回地址。
-- [x] 2.3 付款完成生效：`completeOrder` 按订单类型分支，套餐订单在同一个事务内创建购买、生成每月记录，并立即发放首月。验证：测试覆盖"首次购买立即开始""有效期内再次购买顺延""顺延的购买也立即到账""付款通知重复不会重复生效""未付款不生效"、两笔购买同时完成不重叠，以及 Stripe Webhook 端到端。
-  - 实现说明：`TestPlanPurchaseStartsNowOrQueues`、`TestPlanOrderThroughStripeCheckout`、`TestPlanConcurrentPurchasesQueue`。
-- [x] 2.4 按月发放和到期提醒任务（API 进程，每 5 分钟）。验证：测试覆盖"年付第 2 个月自动发放"（含 1-31 的月底对齐）、"同一个月只发放一次""年付期间修改每月算力"、停机导致窗口已结束时延长有效期、"到期前 3 天提醒""已续费则不提醒"。
+- [x] 2.3 付款完成生效：`completeOrder` 按订单类型分支，套餐订单在同一个事务内创建购买、生成每月记录；立即开始的购买立即发放首月，顺延的购买等开始后发放。验证：测试覆盖"首次购买立即开始""有效期内再次购买顺延""顺延的购买开始后才到账""顺延的年付开始前不发放""付款通知重复不会重复生效""未付款不生效"、两笔购买同时完成不重叠，以及 Stripe Webhook 端到端。
+  - 实现说明：`TestPlanPurchaseStartsNowOrQueues`、`TestPlanQueuedAnnualWaitsForStart`、`TestPlanOrderThroughStripeCheckout`、`TestPlanConcurrentPurchasesQueue`。2026-12-07 按测试反馈修改：顺延的购买不再在付款时发放首月。
+- [x] 2.4 按月发放和到期提醒任务（API 进程，每分钟）。验证：测试覆盖"年付第 2 个月自动发放"（含 1-31 的月底对齐）、"同一个月只发放一次""年付期间修改每月算力"、停机导致窗口已结束时延长有效期、"到期前 3 天提醒""已续费则不提醒"。
   - 实现说明：`TestPlanAnnualMonthlyGrants`、`TestPlanExpiryReminder`；月份按 UTC 计算。
 - [x] 2.5 升级：报价、下单、付款完成后补发和切换（D5）。验证：测试覆盖"月付 Basic 升级到 Standard""年付升级后剩余月份按新套餐发放""排队中的购买不受影响""不能升级到更低或相同档位""没有生效中的套餐时不能升级""目标套餐没有年付价格"、费用按币种取整，以及延迟到账时延长有效期。
   - 实现说明：`TestPlanUpgradeMonthly`、`TestPlanUpgradeAnnual`、`TestQuoteUpgradeRounding`、`TestPlanUpgradeConfirmedLate`。

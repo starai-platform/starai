@@ -23,9 +23,11 @@ import (
 // Plans are bought through the existing one-time payment flow and never renew on their
 // own. A paid purchase covers 1 or 12 monthly windows and starts right away, or when the
 // user's last purchase ends (purchases queue up). Each window's credits are granted to the
-// ledger when the window starts (the first window right after payment) and expire when it
-// ends. An upgrade switches the current purchase to a higher plan at once: the current
-// window gets the credit difference and the purchase's remaining windows use the new plan.
+// ledger when the window starts and expire when it ends, so credits never count before
+// their window opens: a purchase that starts right away gets its first window at payment,
+// a queued purchase gets nothing until it starts. An upgrade switches the current purchase
+// to a higher plan at once: the current window gets the credit difference and the
+// purchase's remaining windows use the new plan.
 
 const (
 	PlanTermMonth = "month"
@@ -699,8 +701,9 @@ func (s *SubscriptionService) applyPaidOrderTx(ctx context.Context, tx pgx.Tx, o
 	return "", fmt.Errorf("unknown plan order type %q", o.OrderType)
 }
 
-// applyPurchaseTx starts the purchase now or after the user's last purchase, creates its
-// monthly windows with the credits recorded on the order, and grants the first month.
+// applyPurchaseTx starts the purchase now or after the user's last purchase and creates its
+// monthly windows with the credits recorded on the order. A purchase that starts now gets
+// its first month right away; GrantDue grants a queued purchase's months as they start.
 func (s *SubscriptionService) applyPurchaseTx(ctx context.Context, tx pgx.Tx, o paidPlanOrder) (string, error) {
 	plan, err := s.planByID(ctx, tx, o.PlanID)
 	if err != nil {
@@ -719,7 +722,8 @@ func (s *SubscriptionService) applyPurchaseTx(ctx context.Context, tx pgx.Tx, o 
 	if err := tx.QueryRow(ctx, `SELECT MAX(ends_at) FROM subscription_purchases WHERE user_id=$1`, o.UserID).Scan(&lastEnd); err != nil {
 		return "", err
 	}
-	start := previewFrom(lastEnd, now).StartsAt
+	preview := previewFrom(lastEnd, now)
+	start := preview.StartsAt
 	var purchaseID int64
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO subscription_purchases (public_id, user_id, plan_id, term, months, order_no, amount, currency, starts_at, ends_at)
@@ -743,9 +747,12 @@ func (s *SubscriptionService) applyPurchaseTx(ctx context.Context, tx pgx.Tx, o 
 			firstID = id
 		}
 	}
-	// The first month is granted right away, also when the purchase starts later.
-	if _, err := s.grantRowTx(ctx, tx, firstID, nil); err != nil {
-		return "", err
+	// A queued purchase's first month waits for GrantDue like its other months: credits
+	// for a month that has not started must not show up in the user's balance.
+	if !preview.Extends {
+		if _, err := s.grantRowTx(ctx, tx, firstID, nil); err != nil {
+			return "", err
+		}
 	}
 	return plan.Name, nil
 }

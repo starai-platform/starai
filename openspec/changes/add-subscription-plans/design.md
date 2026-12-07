@@ -25,7 +25,7 @@
 
 ### D1. 复用订单：增加订单类型
 
-- `orders` 增加：`order_type`（`recharge`、`plan`、`plan_upgrade`，默认 `recharge`）、`subscription_plan_id`、`plan_term`、`subscription_purchase_id`（升级的目标购买）、`plan_from_month`（升级从第几个月开始）、`plan_credits_delta`（升级每月补的算力）。
+- `orders` 增加：`order_type`（`recharge`、`plan`、`plan_upgrade`，默认 `recharge`）、`subscription_plan_id`、`plan_term`、`subscription_purchase_id`（升级的目标购买）、`plan_from_month`（升级从第几个月开始）、`plan_monthly_credits`（下单时记录的每月算力：购买为套餐的每月算力，升级为每月补发的差额）。
 - 下单时金额由服务端按套餐配置计算，不读取客户端金额，也不受充值金额上下限限制。
 - Stripe Checkout 和 PayPal 的商品名为"套餐名 + 时长"。返回地址：能确定站点地址时（`BASE_URL`，或请求的 Origin）改为 `/app/subscription?order_no=...`，否则沿用支付配置中的返回地址。
 - `completeOrder` 锁定订单后按类型分支：`recharge` 走原逻辑；`plan`、`plan_upgrade` 在同一个事务中调用套餐服务生效。订单已经是已付时直接返回成功。
@@ -42,7 +42,7 @@
 ### D3. 生效和顺延
 
 - 付款完成时，在事务内锁定该用户（`users` 行锁），开始时间 = max(现在, 该用户所有购买中最晚的 `ends_at`)。两笔购买同时完成时，行锁保证它们依次顺延，不会重叠。
-- 月份窗口：第 k 个月为 [开始 + (k−1) 个月, 开始 + k 个月)，按开始日对齐，月底取当月最后一天（复用已实现的 `addMonthsClamped`）。
+- 月份窗口：第 k 个月为 [开始 + (k−1) 个月, 开始 + k 个月)，按 UTC 计算，按开始日对齐，月底取当月最后一天（复用已实现的 `addMonthsClamped`）。每月算力取下单时记录在订单上的值，期间改价不影响这笔购买。
 - 第 1 个月在事务内立即发放，批次有效期为第 1 个月的窗口结束；其余月份写入待发放记录。
 
 ### D4. 按月发放任务
@@ -57,7 +57,7 @@
 - 当前月份：该用户 `window_start` ≤ 现在 < `window_end` 的 month 记录。它所属的购买就是升级对象；没有当前月份时不能升级。
 - 校验：目标套餐已上架、档位更高；年付购买的目标套餐必须有年付价格；费用和每月差额算力都必须大于 0。
 - 费用 = (目标价格 − 原套餐价格) × 剩余月数 ÷ 购买月数，剩余月数 = 购买月数 − 当前月序号 + 1。月付用月付价格，年付用年付价格，都取下单时的现行价格；原套餐缺少对应价格时（例如年付价格已被清空），用这笔购买的实付金额代替。结果按币种的小数位四舍五入（JPY 为整数）。
-- 每月差额算力 = 目标套餐每月算力 − 当前月份的算力，下单时记入订单（`plan_credits_delta`）。付款确认时按订单记录执行，不受期间改价影响。
+- 每月差额算力 = 目标套餐每月算力 − 当前月份的算力，下单时记入订单（`plan_monthly_credits`）。付款确认时按订单记录执行，不受期间改价影响。
 - 付款确认时，从 `plan_from_month` 起的每个月：
   - 已发放的月份：补发差额（类型 upgrade），有效期为该月结束；
   - 待发放的月份：算力加上差额，套餐改为目标套餐。

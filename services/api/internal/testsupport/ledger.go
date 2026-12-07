@@ -8,7 +8,6 @@ import (
 	"runtime"
 )
 
-
 // LedgerSchemaSQL returns the credit ledger migration, prefixed with the minimal tables it
 // depends on, so that tests using an isolated schema with hand-made tables can install it.
 func LedgerSchemaSQL() (string, error) {

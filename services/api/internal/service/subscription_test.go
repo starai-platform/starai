@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,22 +18,24 @@ import (
 	"github.com/starai/api/internal/billing"
 )
 
-// Subscription tests run against a migrated database with an in-memory Stripe fake and
-// a controllable clock. Every test uses its own users and uniquely named plans.
+// Plan tests run against a migrated database (SUBSCRIPTION_TEST_DATABASE_URL) with the
+// real ledger and a controllable clock. Every test uses its own users and plan codes. The
+// clocks start next year, so lot expiries are never in the database's past.
 
-var subTestSeq atomic.Int64
+var planTestSeq atomic.Int64
 
-type subEnv struct {
+type planEnv struct {
 	t     *testing.T
 	ctx   context.Context
 	pool  *pgxpool.Pool
+	b     *billing.Service
+	pay   *PaymentService
 	svc   *SubscriptionService
-	fake  *fakeStripe
 	clock time.Time
 	tag   string
 }
 
-func newSubEnv(t *testing.T) *subEnv {
+func newPlanEnv(t *testing.T, start time.Time) *planEnv {
 	t.Helper()
 	dsn := os.Getenv("SUBSCRIPTION_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -45,582 +48,732 @@ func newSubEnv(t *testing.T) *subEnv {
 	}
 	t.Cleanup(pool.Close)
 	b := billing.New(pool)
-	env := &subEnv{t: t, ctx: ctx, pool: pool, clock: time.Now().UTC().Truncate(time.Second), tag: fmt.Sprintf("t%d%d", time.Now().UnixNano()%1e9, subTestSeq.Add(1))}
-	env.svc = NewSubscriptionService(pool, b, NewPaymentService(pool, b), "https://starai.test")
-	env.svc.now = func() time.Time { return env.clock }
-	env.fake = newFakeStripe(env.svc.now)
-	env.svc.stripe = env.fake
-	return env
+	e := &planEnv{t: t, ctx: ctx, pool: pool, b: b, pay: NewPaymentService(pool, b), clock: start,
+		tag: fmt.Sprintf("p%d%d", time.Now().UnixNano()%1e9, planTestSeq.Add(1))}
+	e.svc = NewSubscriptionService(pool, b, e.pay, "https://starai.test")
+	e.svc.now = func() time.Time { return e.clock }
+	return e
 }
 
-func (e *subEnv) user() int64 {
+// planFuture is month/day next year at 10:00 UTC.
+func planFuture(month time.Month, day int) time.Time {
+	return time.Date(time.Now().UTC().Year()+1, month, day, 10, 0, 0, 0, time.UTC)
+}
+
+func planPrice(v float64) *float64 { return &v }
+
+func (e *planEnv) at(t time.Time) { e.clock = t }
+
+func (e *planEnv) user() int64 {
 	e.t.Helper()
-	n := subTestSeq.Add(1)
+	n := planTestSeq.Add(1)
 	var id int64
 	err := e.pool.QueryRow(e.ctx, `
 		INSERT INTO users (public_id, referral_code, member_level_id)
 		VALUES ($1, $2, (SELECT id FROM member_levels ORDER BY id LIMIT 1)) RETURNING id`,
-		fmt.Sprintf("su%d%d", time.Now().UnixNano()%1e12, n), fmt.Sprintf("%06d", (time.Now().UnixNano()/1000+n*7919)%900000+100000)).Scan(&id)
+		fmt.Sprintf("pu%d%d", time.Now().UnixNano()%1e12, n), fmt.Sprintf("%06d", (time.Now().UnixNano()/1000+n*7919)%900000+100000)).Scan(&id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	return id
 }
 
-func (e *subEnv) plan(name string, tier int, interval string, credits float64) PlanDTO {
+func (e *planEnv) plan(name string, tier int, credits, monthly float64, annual *float64) PlanDTO {
 	e.t.Helper()
-	amount := int64(1000 * tier)
-	p, err := e.svc.UpsertPlan(e.ctx, PlanInput{
-		Code: e.tag + "-" + name, Name: name, TierRank: tier, Interval: interval, MonthlyCredits: credits, IsEnabled: true,
-		StripePrices: map[string]string{
-			"JPY": e.fake.addPrice("JPY", interval, amount, true),
-			"USD": e.fake.addPrice("USD", interval, amount, true),
-		},
-	})
+	p, err := e.svc.UpsertPlan(e.ctx, PlanInput{Code: e.tag + "-" + name, Name: name, TierRank: tier,
+		MonthlyCredits: credits, MonthlyPrice: monthly, AnnualPrice: annual, IsEnabled: true})
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	return p
 }
 
-func (e *subEnv) deliver(eventType, objectID string, extra map[string]any) error {
-	obj := map[string]any{"id": objectID}
-	for k, v := range extra {
-		obj[k] = v
-	}
-	raw, _ := json.Marshal(map[string]any{"id": fmt.Sprintf("evt_%s_%d", e.tag, subTestSeq.Add(1)), "type": eventType, "data": map[string]any{"object": obj}})
-	if !IsSubscriptionEvent(raw) {
-		e.t.Fatalf("%s not routed to subscriptions", eventType)
-	}
-	return e.svc.HandleStripeEvent(e.ctx, raw)
-}
-
-func (e *subEnv) mustDeliver(eventType, objectID string, extra map[string]any) {
+// buy pays a plan through the mock channel.
+func (e *planEnv) buy(user int64, p PlanDTO, term string) *OrderDTO {
 	e.t.Helper()
-	if err := e.deliver(eventType, objectID, extra); err != nil {
-		e.t.Fatalf("%s: %v", eventType, err)
+	o, err := e.svc.CreatePlanOrder(e.ctx, user, p.Code, term, true, "")
+	if err != nil {
+		e.t.Fatalf("buy %s %s: %v", p.Name, term, err)
 	}
+	if o.Status != "paid" || o.OrderType != OrderTypePlan {
+		e.t.Fatalf("mock purchase not paid: %+v", o)
+	}
+	return o
 }
 
-func (e *subEnv) sessionFor(publicID string) string {
-	for id, s := range e.fake.sessions {
-		if s.ClientReferenceID == publicID {
-			return id
-		}
-	}
-	e.t.Fatalf("no checkout session for %s", publicID)
-	return ""
-}
-
-// subscribe runs a full checkout with paid first invoice and delivers its events.
-func (e *subEnv) subscribe(user int64, plan PlanDTO, currency string) (publicID, stripeSubID string) {
+func (e *planEnv) upgrade(user int64, p PlanDTO) *OrderDTO {
 	e.t.Helper()
-	res, err := e.svc.StartCheckout(e.ctx, user, plan.Code, currency, "")
+	o, err := e.svc.CreateUpgradeOrder(e.ctx, user, p.Code, true, "")
+	if err != nil {
+		e.t.Fatalf("upgrade to %s: %v", p.Name, err)
+	}
+	return o
+}
+
+func (e *planEnv) view(user int64) *MyPlanDTO {
+	e.t.Helper()
+	v, err := e.svc.MyPlan(e.ctx, user)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	session := e.sessionFor(res.PublicID)
-	subID, invoiceID := e.fake.completeCheckout(session, true)
-	e.mustDeliver("checkout.session.completed", session, map[string]any{"mode": "subscription"})
-	e.mustDeliver("invoice.paid", invoiceID, nil)
-	return res.PublicID, subID
+	return v
 }
 
-type grantRow struct {
-	Kind      string
-	Credits   float64
-	Plan      string
-	Start     time.Time
-	End       time.Time
-	LotExpiry time.Time
-}
-
-func (e *subEnv) grants(publicID string) []grantRow {
+func (e *planEnv) grantDue() {
 	e.t.Helper()
-	rows, err := e.pool.Query(e.ctx, `
-		SELECT g.kind, g.credits::float8, p.code, g.window_start, g.window_end, l.expires_at
-		FROM subscription_grants g JOIN subscriptions s ON s.id=g.subscription_id
-		JOIN subscription_plans p ON p.id=g.plan_id JOIN credit_lots l ON l.id=g.lot_id
-		WHERE s.public_id=$1 ORDER BY g.id`, publicID)
+	if _, err := e.svc.GrantDue(e.ctx); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *planEnv) remind() {
+	e.t.Helper()
+	if _, err := e.svc.SendExpiryReminders(e.ctx); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+type planLot struct {
+	Remaining float64
+	Expires   time.Time
+}
+
+// subLots returns the user's subscription lots in creation order.
+func (e *planEnv) subLots(user int64) []planLot {
+	e.t.Helper()
+	rows, err := e.pool.Query(e.ctx, `SELECT remaining::float8, expires_at FROM credit_lots WHERE user_id=$1 AND source='subscription' ORDER BY id`, user)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	defer rows.Close()
-	var out []grantRow
+	var lots []planLot
 	for rows.Next() {
-		var g grantRow
-		if err := rows.Scan(&g.Kind, &g.Credits, &g.Plan, &g.Start, &g.End, &g.LotExpiry); err != nil {
+		var l planLot
+		if err := rows.Scan(&l.Remaining, &l.Expires); err != nil {
 			e.t.Fatal(err)
 		}
-		out = append(out, g)
+		lots = append(lots, l)
+	}
+	return lots
+}
+
+type planGrantRow struct {
+	Month   int
+	Kind    string
+	Plan    string
+	Credits float64
+	Start   time.Time
+	End     time.Time
+	Granted bool
+}
+
+func (e *planEnv) grantRows(user int64) []planGrantRow {
+	e.t.Helper()
+	rows, err := e.pool.Query(e.ctx, `
+		SELECT g.month_index, g.kind, sp.name, g.credits::float8, g.window_start, g.window_end, g.granted_at IS NOT NULL
+		FROM subscription_grants g JOIN subscription_plans sp ON sp.id = g.plan_id
+		WHERE g.user_id=$1 ORDER BY g.purchase_id, g.month_index, g.kind`, user)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []planGrantRow
+	for rows.Next() {
+		var r planGrantRow
+		if err := rows.Scan(&r.Month, &r.Kind, &r.Plan, &r.Credits, &r.Start, &r.End, &r.Granted); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, r)
 	}
 	return out
 }
 
-func (e *subEnv) status(publicID string) (status string, planCode string, pending string) {
-	e.t.Helper()
-	if err := e.pool.QueryRow(e.ctx, `
-		SELECT s.status, p.code, COALESCE(pp.code,'') FROM subscriptions s
-		JOIN subscription_plans p ON p.id=s.plan_id LEFT JOIN subscription_plans pp ON pp.id=s.pending_plan_id
-		WHERE s.public_id=$1`, publicID).Scan(&status, &planCode, &pending); err != nil {
-		e.t.Fatal(err)
-	}
-	return
-}
-
-func (e *subEnv) balance(user int64) float64 {
-	e.t.Helper()
-	var b float64
-	if err := e.pool.QueryRow(e.ctx, `SELECT compute_balance::float8 FROM wallets WHERE user_id=$1`, user).Scan(&b); err != nil {
-		e.t.Fatal(err)
-	}
-	return b
-}
-
-func TestSubscriptionPlanPriceValidation(t *testing.T) {
-	e := newSubEnv(t)
-	oneTime := e.fake.addPrice("JPY", "", 980, false)
-	_, err := e.svc.UpsertPlan(e.ctx, PlanInput{Code: e.tag + "-x", Name: "x", Interval: "month", MonthlyCredits: 10, StripePrices: map[string]string{"JPY": oneTime}})
-	if err == nil || !strings.Contains(err.Error(), "不是循环计费价格") {
-		t.Fatalf("one-time price accepted: %v", err)
-	}
-	usd := e.fake.addPrice("USD", "month", 999, true)
-	if _, err = e.svc.UpsertPlan(e.ctx, PlanInput{Code: e.tag + "-x", Name: "x", Interval: "month", MonthlyCredits: 10, StripePrices: map[string]string{"JPY": usd}}); err == nil {
-		t.Fatal("currency mismatch accepted")
-	}
-	yearly := e.fake.addPrice("JPY", "year", 9800, true)
-	if _, err = e.svc.UpsertPlan(e.ctx, PlanInput{Code: e.tag + "-x", Name: "x", Interval: "month", MonthlyCredits: 10, StripePrices: map[string]string{"JPY": yearly}}); err == nil {
-		t.Fatal("interval mismatch accepted")
-	}
-	monthly := e.fake.addPrice("JPY", "month", 980, true)
-	plan, err := e.svc.UpsertPlan(e.ctx, PlanInput{Code: e.tag + "-x", Name: "x", Interval: "month", MonthlyCredits: 10, IsEnabled: true, StripePrices: map[string]string{"JPY": monthly}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p, ok := plan.price("JPY"); !ok || p.UnitAmount != 980 {
-		t.Fatalf("JPY price stored as %+v", plan.Prices)
-	}
-	// A disabled plan cannot be bought.
-	if _, err = e.svc.UpsertPlan(e.ctx, PlanInput{Code: plan.Code, Name: "x", Interval: "month", MonthlyCredits: 10, IsEnabled: false, StripePrices: map[string]string{"JPY": monthly}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.svc.StartCheckout(e.ctx, e.user(), plan.Code, "JPY", ""); !errors.Is(err, ErrPlanUnavailable) {
-		t.Fatalf("disabled plan checkout = %v", err)
-	}
-}
-
-func TestSubscriptionMonthlyLifecycle(t *testing.T) {
-	e := newSubEnv(t)
-	basic := e.plan("basic", 1, "month", 1000)
-	user := e.user()
-
-	// Checkout completed but payment not confirmed: no credits, not active.
-	res, err := e.svc.StartCheckout(e.ctx, user, basic.Code, "JPY", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := e.sessionFor(res.PublicID)
-	_, invoiceID := e.fake.completeCheckout(session, false)
-	e.mustDeliver("checkout.session.completed", session, map[string]any{"mode": "subscription"})
-	if st, _, _ := e.status(res.PublicID); st != SubIncomplete || len(e.grants(res.PublicID)) != 0 {
-		t.Fatalf("unpaid checkout status=%s grants=%d", st, len(e.grants(res.PublicID)))
-	}
-	// Only one open subscription per user.
-	if _, err := e.svc.StartCheckout(e.ctx, user, basic.Code, "JPY", ""); err == nil {
-		t.Fatal("second checkout allowed while one is open")
-	}
-
-	// Payment confirmed: active, 1000 credits expiring at the period end.
-	e.fake.payInvoice(invoiceID)
-	e.mustDeliver("invoice.paid", invoiceID, nil)
-	// The same invoice delivered again (new event id) grants nothing more.
-	e.mustDeliver("invoice.paid", invoiceID, nil)
-	g := e.grants(res.PublicID)
-	if st, _, _ := e.status(res.PublicID); st != SubActive || len(g) != 1 || g[0].Credits != 1000 || !g[0].LotExpiry.Equal(g[0].End) {
-		t.Fatalf("first period: status=%s grants=%+v", st, g)
-	}
-	if e.balance(user) != 1000 {
-		t.Fatalf("balance = %v", e.balance(user))
-	}
-
-	// Renewal grants the next period; the first lot keeps its own expiry (no rollover).
-	stripeSub := e.fake.sessions[session].SubscriptionID
-	e.clock = g[0].End.Add(time.Minute)
-	renewal := e.fake.renew(stripeSub, true)
-	e.mustDeliver("invoice.paid", renewal, nil)
-	g = e.grants(res.PublicID)
-	if len(g) != 2 || !g[1].Start.Equal(g[0].End) || g[1].Credits != 1000 {
-		t.Fatalf("renewal grants = %+v", g)
-	}
-
-	// Renewal fails: suspended, no new credits. A later successful retry restores it.
-	e.clock = g[1].End.Add(time.Minute)
-	failed := e.fake.renew(stripeSub, false)
-	e.mustDeliver("invoice.payment_failed", failed, nil)
-	if st, _, _ := e.status(res.PublicID); st != SubSuspended || len(e.grants(res.PublicID)) != 2 {
-		t.Fatalf("after failed renewal status=%s", st)
-	}
-	e.fake.payInvoice(failed)
-	e.mustDeliver("invoice.paid", failed, nil)
-	if st, _, _ := e.status(res.PublicID); st != SubActive || len(e.grants(res.PublicID)) != 3 {
-		t.Fatalf("after retry status=%s grants=%d", st, len(e.grants(res.PublicID)))
-	}
-
-	// Cancel keeps the period; resume undoes it; ending voids remaining credits.
-	if _, err := e.svc.Cancel(e.ctx, user); err != nil {
-		t.Fatal(err)
-	}
-	if st, _, _ := e.status(res.PublicID); st != SubCanceled {
-		t.Fatalf("after cancel status=%s", st)
-	}
-	if _, err := e.svc.Resume(e.ctx, user); err != nil {
-		t.Fatal(err)
-	}
-	if st, _, _ := e.status(res.PublicID); st != SubActive {
-		t.Fatalf("after resume status=%s", st)
-	}
-	if _, err := e.svc.Cancel(e.ctx, user); err != nil {
-		t.Fatal(err)
-	}
-	e.fake.endSubscription(stripeSub)
-	e.mustDeliver("customer.subscription.deleted", stripeSub, nil)
-	var active int
-	if err := e.pool.QueryRow(e.ctx, `SELECT COUNT(*) FROM credit_lots WHERE user_id=$1 AND source='subscription' AND status='active'`, user).Scan(&active); err != nil {
-		t.Fatal(err)
-	}
-	if st, _, _ := e.status(res.PublicID); st != SubExpired || active != 0 {
-		t.Fatalf("after end status=%s active lots=%d", st, active)
-	}
-	// Currency is now locked to JPY.
-	if _, err := e.svc.StartCheckout(e.ctx, user, basic.Code, "USD", ""); !errors.Is(err, ErrCurrencyLocked) {
-		t.Fatalf("USD after JPY = %v", err)
-	}
-	if _, err := e.svc.StartCheckout(e.ctx, user, basic.Code, "JPY", ""); err != nil {
-		t.Fatalf("resubscribe in JPY: %v", err)
-	}
-}
-
-func TestSubscriptionUpgradeDowngradeAndRevert(t *testing.T) {
-	e := newSubEnv(t)
-	basic := e.plan("basic", 1, "month", 1000)
-	standard := e.plan("standard", 2, "month", 3000)
-	pro := e.plan("pro", 3, "month", 8000)
-	yearly := e.plan("standard-year", 2, "year", 3000)
-	user := e.user()
-	publicID, stripeSub := e.subscribe(user, basic, "JPY")
-	periodEnd := e.grants(publicID)[0].End
-
-	// Upgrade mid-period: immediate switch, 2000 extra credits until the window ends.
-	e.clock = e.clock.Add(15 * 24 * time.Hour)
-	if _, err := e.svc.ChangePlan(e.ctx, user, standard.Code); err != nil {
-		t.Fatal(err)
-	}
-	g := e.grants(publicID)
-	if _, plan, _ := e.status(publicID); plan != standard.Code || len(g) != 2 || g[1].Kind != "upgrade" || g[1].Credits != 2000 || !g[1].End.Equal(periodEnd) {
-		t.Fatalf("upgrade: plan=%s grants=%+v", plan, g)
-	}
-	// The upgrade webhook arriving later does not grant again.
-	e.mustDeliver("invoice.paid", e.fake.subs[stripeSub].LatestInvoiceID, nil)
-	if len(e.grants(publicID)) != 2 {
-		t.Fatal("upgrade granted twice")
-	}
-
-	// A failed upgrade payment leaves the plan unchanged.
-	e.fake.failUpgrade = true
-	if _, err := e.svc.ChangePlan(e.ctx, user, pro.Code); !errors.Is(err, ErrUpgradePaymentFailed) {
-		t.Fatalf("failed upgrade = %v", err)
-	}
-	e.fake.failUpgrade = false
-	if _, plan, _ := e.status(publicID); plan != standard.Code {
-		t.Fatalf("plan after failed upgrade = %s", plan)
-	}
-
-	// Downgrade is scheduled for the next period and can be reverted.
-	if _, err := e.svc.ChangePlan(e.ctx, user, basic.Code); err != nil {
-		t.Fatal(err)
-	}
-	if _, plan, pending := e.status(publicID); plan != standard.Code || pending != basic.Code {
-		t.Fatalf("downgrade: plan=%s pending=%s", plan, pending)
-	}
-	if _, err := e.svc.RevertPendingChange(e.ctx, user); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, pending := e.status(publicID); pending != "" {
-		t.Fatalf("revert left pending=%s", pending)
-	}
-
-	// Downgrade again and renew: the new period is billed and granted as Basic.
-	if _, err := e.svc.ChangePlan(e.ctx, user, basic.Code); err != nil {
-		t.Fatal(err)
-	}
-	e.clock = periodEnd.Add(time.Minute)
-	renewal := e.fake.renew(stripeSub, true)
-	e.mustDeliver("invoice.paid", renewal, nil)
-	g = e.grants(publicID)
-	if _, plan, pending := e.status(publicID); plan != basic.Code || pending != "" || g[len(g)-1].Credits != 1000 || g[len(g)-1].Plan != basic.Code {
-		t.Fatalf("after downgrade renewal: plan=%s pending=%s last=%+v", plan, pending, g[len(g)-1])
-	}
-
-	// Switching to the yearly plan is deferred too and grants nothing now.
-	before := len(e.grants(publicID))
-	if _, err := e.svc.ChangePlan(e.ctx, user, yearly.Code); err != nil {
-		t.Fatal(err)
-	}
-	if _, plan, pending := e.status(publicID); plan != basic.Code || pending != yearly.Code || len(e.grants(publicID)) != before {
-		t.Fatalf("interval switch: plan=%s pending=%s", plan, pending)
-	}
-}
-
-func TestSubscriptionYearlyMonthlyWindowsAndReconcile(t *testing.T) {
-	e := newSubEnv(t)
-	// Start on Jan 31 so the second window ends on the last day of February.
-	e.clock = time.Date(time.Now().Year()+1, 1, 31, 10, 0, 0, 0, time.UTC)
-	plan := e.plan("standard-year", 2, "year", 3000)
-	user := e.user()
-	publicID, stripeSub := e.subscribe(user, plan, "USD")
-	g := e.grants(publicID)
-	febEnd := time.Date(e.clock.Year(), 2, 28, 10, 0, 0, 0, time.UTC)
-	if e.clock.Year()%4 == 0 {
-		febEnd = febEnd.AddDate(0, 0, 1)
-	}
-	if len(g) != 1 || !g[0].End.Equal(febEnd) {
-		t.Fatalf("first yearly window = %+v, want end %v", g, febEnd)
-	}
-	// Nothing new before the second window starts.
-	if _, err := e.svc.ReconcileSubscriptions(e.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if len(e.grants(publicID)) != 1 {
-		t.Fatal("second window granted early")
-	}
-	e.clock = febEnd.Add(time.Hour)
-	for i := 0; i < 2; i++ {
-		if _, err := e.svc.ReconcileSubscriptions(e.ctx); err != nil {
-			t.Fatal(err)
+func findQuote(quotes []UpgradeQuoteDTO, code string) UpgradeQuoteDTO {
+	for _, q := range quotes {
+		if q.PlanCode == code {
+			return q
 		}
 	}
-	g = e.grants(publicID)
-	if len(g) != 2 || !g[1].Start.Equal(febEnd) || g[1].Credits != 3000 {
-		t.Fatalf("second window = %+v", g)
-	}
-	// An ended subscription receives no further windows.
-	e.fake.endSubscription(stripeSub)
-	e.mustDeliver("customer.subscription.deleted", stripeSub, nil)
-	e.clock = e.clock.AddDate(0, 2, 0)
-	if _, err := e.svc.ReconcileSubscriptions(e.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if len(e.grants(publicID)) != 2 {
-		t.Fatal("ended subscription kept receiving credits")
+	return UpgradeQuoteDTO{}
+}
+
+// stripeStub answers Checkout Session requests and records the last form.
+func (e *planEnv) stripeStub() (PaymentProviderConfig, func() url.Values) {
+	var mu sync.Mutex
+	var last url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		last = r.PostForm
+		mu.Unlock()
+		// Session ids are unique, like Stripe's (orders index provider_order_id).
+		id := fmt.Sprintf("cs_plan_%d_%d", time.Now().UnixNano(), planTestSeq.Add(1))
+		_, _ = fmt.Fprintf(w, `{"id":%q,"url":"https://checkout.stripe.test/%s"}`, id, id)
+	}))
+	e.t.Cleanup(server.Close)
+	e.pay.httpClient, e.pay.stripeAPIBase = server.Client(), server.URL
+	cfg := PaymentProviderConfig{Enabled: true, Provider: "stripe", Currency: "USD", ProductName: "StarAI Credits",
+		SuccessURL: "https://starai.test/app/wallet?order={order_no}", CancelURL: "https://starai.test/app/wallet",
+		StripeSecretKey: "sk_test_plan", StripeWebhookSecret: "whsec_plan", ExpireMinutes: 30, MinAmount: 1, MaxAmount: 5}
+	return cfg, func() url.Values {
+		mu.Lock()
+		defer mu.Unlock()
+		return last
 	}
 }
 
-func TestSubscriptionMissedWebhookAndAdminResync(t *testing.T) {
-	e := newSubEnv(t)
-	plan := e.plan("basic", 1, "month", 1000)
-	user := e.user()
-	publicID, stripeSub := e.subscribe(user, plan, "JPY")
-	end := e.grants(publicID)[0].End
-	// Renewal paid at Stripe, but the webhook never arrives.
-	e.clock = end.Add(2 * time.Hour)
-	e.fake.renew(stripeSub, true)
-	if _, err := e.svc.ReconcileSubscriptions(e.ctx); err != nil {
-		t.Fatal(err)
+func TestPlanConfiguration(t *testing.T) {
+	e := newPlanEnv(t, planFuture(time.March, 1))
+	bad := []PlanInput{
+		{Code: "bad code", Name: "X", MonthlyCredits: 1, MonthlyPrice: 1},
+		{Code: e.tag + "-x", Name: "", MonthlyCredits: 1, MonthlyPrice: 1},
+		{Code: e.tag + "-x", Name: "X", MonthlyCredits: 0, MonthlyPrice: 1},
+		{Code: e.tag + "-x", Name: "X", MonthlyCredits: 1, MonthlyPrice: 0},
+		{Code: e.tag + "-x", Name: "X", MonthlyCredits: 1, MonthlyPrice: 1, AnnualPrice: planPrice(0)},
+		{Code: e.tag + "-x", Name: "X", MonthlyCredits: 1, MonthlyPrice: 9.999},
 	}
-	if len(e.grants(publicID)) != 2 {
-		t.Fatalf("reconcile did not repair missed renewal: %+v", e.grants(publicID))
-	}
-	// Manual resync is idempotent.
-	for i := 0; i < 2; i++ {
-		if _, err := e.svc.AdminResync(e.ctx, publicID); err != nil {
-			t.Fatal(err)
+	for i, in := range bad {
+		if _, err := e.svc.UpsertPlan(e.ctx, in); err == nil {
+			t.Fatalf("invalid plan %d accepted", i)
 		}
 	}
-	if len(e.grants(publicID)) != 2 {
-		t.Fatal("resync granted twice")
+	basic := e.plan("Basic", 1, 1000, 10, nil)
+	std := e.plan("Standard", 2, 3000, 20, planPrice(200))
+	if basic.AnnualPrice != nil || basic.AnnualSavingPercent != 0 {
+		t.Fatalf("monthly-only plan = %+v", basic)
 	}
-}
-
-func TestSubscriptionWebhookEdgeCases(t *testing.T) {
-	e := newSubEnv(t)
-	plan := e.plan("basic", 1, "month", 1000)
-
-	// The invoice can arrive before the checkout event; metadata links it.
+	if std.AnnualSavingPercent != 17 {
+		t.Fatalf("annual saving = %d, want 17", std.AnnualSavingPercent)
+	}
 	user := e.user()
-	res, err := e.svc.StartCheckout(e.ctx, user, plan.Code, "JPY", "")
+	// 不填年付价格就不提供年付
+	if _, err := e.svc.CreatePlanOrder(e.ctx, user, basic.Code, PlanTermYear, true, ""); !errors.Is(err, ErrPlanTermUnavailable) {
+		t.Fatalf("annual purchase of a monthly-only plan: %v", err)
+	}
+	if _, err := e.svc.CreatePlanOrder(e.ctx, user, basic.Code, "week", true, ""); !errors.Is(err, ErrPlanTermInvalid) {
+		t.Fatalf("unknown term: %v", err)
+	}
+	// 下架的套餐不能购买
+	pro := e.plan("Pro", 3, 5000, 35, planPrice(350))
+	if _, err := e.svc.UpsertPlan(e.ctx, PlanInput{Code: pro.Code, Name: "Pro", TierRank: 3, MonthlyCredits: 5000,
+		MonthlyPrice: 35, AnnualPrice: planPrice(350), IsEnabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := e.svc.ListPlans(e.ctx, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := e.sessionFor(res.PublicID)
-	stripeSub, invoiceID := e.fake.completeCheckout(session, true)
-	e.mustDeliver("invoice.paid", invoiceID, nil)
-	e.mustDeliver("checkout.session.completed", session, map[string]any{"mode": "subscription"})
-	if st, _, _ := e.status(res.PublicID); st != SubActive || len(e.grants(res.PublicID)) != 1 {
-		t.Fatalf("out-of-order events: status=%s grants=%d", st, len(e.grants(res.PublicID)))
+	for _, p := range enabled {
+		if p.Code == pro.Code {
+			t.Fatal("disabled plan listed")
+		}
 	}
-
-	// A dispute only flags the subscription.
-	before := e.balance(user)
-	charge := e.fake.addDispute(invoiceID)
-	e.mustDeliver("charge.dispute.created", "dp_"+e.tag, map[string]any{"charge": charge, "reason": "fraudulent"})
-	var flagged bool
-	if err := e.pool.QueryRow(e.ctx, `SELECT dispute_flag FROM subscriptions WHERE public_id=$1`, res.PublicID).Scan(&flagged); err != nil || !flagged {
-		t.Fatalf("dispute not flagged: %v %v", flagged, err)
-	}
-	if st, _, _ := e.status(res.PublicID); st != SubActive || e.balance(user) != before {
-		t.Fatal("dispute changed subscription or credits")
-	}
-	_ = stripeSub
-
-	// An abandoned checkout expires and no longer blocks a new one.
-	user2 := e.user()
-	res2, err := e.svc.StartCheckout(e.ctx, user2, plan.Code, "USD", "")
+	all, err := e.svc.ListPlans(e.ctx, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.mustDeliver("checkout.session.expired", e.sessionFor(res2.PublicID), map[string]any{"mode": "subscription"})
-	if st, _, _ := e.status(res2.PublicID); st != SubExpired {
-		t.Fatalf("expired checkout status=%s", st)
+	found := false
+	for _, p := range all {
+		found = found || (p.Code == pro.Code && !p.IsEnabled)
 	}
-	if _, err := e.svc.StartCheckout(e.ctx, user2, plan.Code, "USD", ""); err != nil {
-		t.Fatalf("new checkout after expiry: %v", err)
+	if !found {
+		t.Fatal("disabled plan missing from the admin list")
 	}
-
-	// A processed event delivered twice has no second effect; one-time payment events are
-	// not routed to subscriptions.
-	raw, _ := json.Marshal(map[string]any{"id": "evt_dup_" + e.tag, "type": "invoice.paid", "data": map[string]any{"object": map[string]any{"id": invoiceID}}})
-	for i := 0; i < 2; i++ {
-		if err := e.svc.HandleStripeEvent(e.ctx, raw); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := e.svc.CreatePlanOrder(e.ctx, user, pro.Code, PlanTermMonth, true, ""); !errors.Is(err, ErrPlanNotFound) {
+		t.Fatalf("purchase of a disabled plan: %v", err)
 	}
-	if len(e.grants(res.PublicID)) != 1 {
-		t.Fatal("duplicate event granted twice")
-	}
-	payment, _ := json.Marshal(map[string]any{"id": "evt_pay", "type": "checkout.session.completed", "data": map[string]any{"object": map[string]any{"id": "cs_x", "mode": "payment"}}})
-	if IsSubscriptionEvent(payment) {
-		t.Fatal("one-time payment event routed to subscriptions")
+	e.buy(user, std, PlanTermMonth)
+	if _, err := e.svc.CreateUpgradeOrder(e.ctx, user, pro.Code, true, ""); !errors.Is(err, ErrPlanNotFound) {
+		t.Fatalf("upgrade to a disabled plan: %v", err)
 	}
 }
 
-func TestSubscriptionConcurrentCheckoutCreatesOne(t *testing.T) {
-	e := newSubEnv(t)
-	plan := e.plan("basic", 1, "month", 1000)
+func TestPlanPurchaseStartsNowOrQueues(t *testing.T) {
+	t0 := planFuture(time.December, 5)
+	e := newPlanEnv(t, t0)
+	basic := e.plan("Basic", 1, 1000, 10, nil)
+	std := e.plan("Standard", 2, 3000, 20, nil)
+	user := e.user()
+	end1 := addMonthsClamped(t0, 1)
+	end2 := addMonthsClamped(end1, 1)
+
+	// 首次购买立即开始
+	e.buy(user, basic, PlanTermMonth)
+	v := e.view(user)
+	if v.Current == nil || v.Current.Plan.Code != basic.Code || !v.Current.WindowStart.Equal(t0) || !v.Current.WindowEnd.Equal(end1) || v.Current.Credits != 1000 {
+		t.Fatalf("current = %+v", v.Current)
+	}
+	if lots := e.subLots(user); len(lots) != 1 || lots[0].Remaining != 1000 || !lots[0].Expires.Equal(end1) {
+		t.Fatalf("lots = %+v", lots)
+	}
+
+	// 有效期内再次购买顺延；顺延的购买也立即到账
+	e.at(t0.Add(23 * 24 * time.Hour))
+	e.buy(user, std, PlanTermMonth)
+	v = e.view(user)
+	if v.Current.Plan.Code != basic.Code {
+		t.Fatalf("current plan changed to %s", v.Current.Plan.Code)
+	}
+	if len(v.Queued) != 1 || v.Queued[0].PlanCode != std.Code || !v.Queued[0].StartsAt.Equal(end1) || !v.Queued[0].EndsAt.Equal(end2) {
+		t.Fatalf("queued = %+v", v.Queued)
+	}
+	if v.MembershipEndsAt == nil || !v.MembershipEndsAt.Equal(end2) || !v.Preview.Extends || !v.Preview.StartsAt.Equal(end2) {
+		t.Fatalf("membership end %v, preview %+v", v.MembershipEndsAt, v.Preview)
+	}
+	lots := e.subLots(user)
+	if len(lots) != 2 || lots[1].Remaining != 3000 || !lots[1].Expires.Equal(end2) {
+		t.Fatalf("lots = %+v", lots)
+	}
+
+	e.at(end1.Add(time.Minute))
+	if v = e.view(user); v.Current == nil || v.Current.Plan.Code != std.Code || len(v.Queued) != 0 {
+		t.Fatalf("after the first month: %+v", v.Current)
+	}
+}
+
+func TestPlanOrderThroughStripeCheckout(t *testing.T) {
+	e := newPlanEnv(t, planFuture(time.April, 10))
+	cfg, lastForm := e.stripeStub()
+	std := e.plan("Standard", 2, 3000, 20, planPrice(200))
+	user := e.user()
+	spec, err := e.svc.purchaseSpec(e.ctx, std.Code, PlanTermYear, "https://origin.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := e.pay.createPlanOrderWithConfig(e.ctx, cfg, user, spec, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The amount comes from the plan and ignores the recharge limit (MaxAmount 5).
+	if order.Status != "pending" || order.Amount != 200 || order.ComputeCredited != 36000 || order.CheckoutURL == "" {
+		t.Fatalf("order = %+v", order)
+	}
+	form := lastForm()
+	if form.Get("line_items[0][price_data][unit_amount]") != "20000" || form.Get("line_items[0][price_data][product_data][name]") != "Standard (12 months)" {
+		t.Fatalf("checkout form = %v", form)
+	}
+	// BASE_URL wins over the request origin.
+	if form.Get("success_url") != "https://starai.test/app/subscription?order_no="+order.OrderNo ||
+		form.Get("cancel_url") != "https://starai.test/app/plans?canceled="+order.OrderNo {
+		t.Fatalf("return urls = %s %s", form.Get("success_url"), form.Get("cancel_url"))
+	}
+
+	// 未付款不生效
+	if v := e.view(user); v.Current != nil || len(v.Purchases) != 0 || len(e.subLots(user)) != 0 {
+		t.Fatal("unpaid order took effect")
+	}
+	if _, err := e.pay.completeOrder(e.ctx, order.OrderNo, "stripe", "pi_plan_"+e.tag, 150, "usd", "d1"); err == nil {
+		t.Fatal("wrong amount accepted")
+	}
+	// 付款通知重复不会重复生效
+	res, err := e.pay.completeOrder(e.ctx, order.OrderNo, "stripe", "pi_plan_"+e.tag, 200, "usd", "d1")
+	if err != nil || res.AlreadyPaid || res.OrderType != OrderTypePlan || res.PlanName != "Standard" {
+		t.Fatalf("completion = %+v, %v", res, err)
+	}
+	again, err := e.pay.completeOrder(e.ctx, order.OrderNo, "stripe", "pi_plan_"+e.tag, 200, "usd", "d1")
+	if err != nil || !again.AlreadyPaid {
+		t.Fatalf("replay = %+v, %v", again, err)
+	}
+	v := e.view(user)
+	if v.Current == nil || v.Current.Purchase.Term != PlanTermYear || len(v.Purchases) != 1 || len(v.Upcoming) != 11 {
+		t.Fatalf("view = %+v", v)
+	}
+	if lots := e.subLots(user); len(lots) != 1 || lots[0].Remaining != 3000 {
+		t.Fatalf("lots = %+v", lots)
+	}
+	// Plan orders are not recharges.
+	var recharges int
+	if err := e.pool.QueryRow(e.ctx, `SELECT COUNT(*) FROM wallet_transactions WHERE user_id=$1 AND type='online_recharge'`, user).Scan(&recharges); err != nil || recharges != 0 {
+		t.Fatalf("recharge transactions = %d, %v", recharges, err)
+	}
+	if o, err := e.pay.GetUserOrder(e.ctx, user, order.OrderNo); err != nil || o.Status != "paid" || o.OrderType != OrderTypePlan || o.PlanName != "Standard" {
+		t.Fatalf("user order = %+v, %v", o, err)
+	}
+}
+
+func TestPlanAnnualMonthlyGrants(t *testing.T) {
+	jan31 := planFuture(time.January, 31)
+	e := newPlanEnv(t, jan31)
+	std := e.plan("Standard", 2, 3000, 20, planPrice(200))
+	user := e.user()
+	e.buy(user, std, PlanTermYear)
+	rows := e.grantRows(user)
+	if len(rows) != 12 || !rows[0].Granted || rows[1].Granted {
+		t.Fatalf("grant rows = %+v", rows)
+	}
+	// Months align to the 31st and use the last day of shorter months.
+	feb, mar := addMonthsClamped(jan31, 1), addMonthsClamped(jan31, 2)
+	if feb.Month() != time.February || feb.Day() < 28 || mar.Day() != 31 || !rows[1].Start.Equal(feb) || !rows[1].End.Equal(mar) {
+		t.Fatalf("month 2 window %v - %v", rows[1].Start, rows[1].End)
+	}
+
+	e.at(feb.Add(-time.Minute))
+	e.grantDue()
+	if e.grantRows(user)[1].Granted {
+		t.Fatal("month 2 granted early")
+	}
+	// 年付第 2 个月自动发放；同一个月只发放一次
+	e.at(feb.Add(time.Minute))
+	e.grantDue()
+	e.grantDue()
+	lots := e.subLots(user)
+	if len(lots) != 2 || lots[1].Remaining != 3000 || !lots[1].Expires.Equal(mar) {
+		t.Fatalf("lots after month 2 = %+v", lots)
+	}
+
+	// 年付期间修改每月算力：已购买的月份不变，新购买按新值
+	e.plan("Standard", 2, 3500, 20, planPrice(200))
+	e.at(mar.Add(time.Minute))
+	e.grantDue()
+	if lots = e.subLots(user); len(lots) != 3 || lots[2].Remaining != 3000 {
+		t.Fatalf("month 3 after the change = %+v", lots)
+	}
+	other := e.user()
+	e.buy(other, std, PlanTermMonth)
+	if l := e.subLots(other); len(l) != 1 || l[0].Remaining != 3500 {
+		t.Fatalf("new purchase after the change = %+v", l)
+	}
+
+	// After an outage, a month whose window already ended is still granted, usable for a day.
+	e.at(addMonthsClamped(jan31, 4).Add(5 * 24 * time.Hour))
+	e.grantDue()
+	lots = e.subLots(user)
+	if len(lots) != 5 || !lots[3].Expires.Equal(e.clock.Add(24*time.Hour)) || !lots[4].Expires.Equal(addMonthsClamped(jan31, 5)) {
+		t.Fatalf("lots after the outage = %+v", lots)
+	}
+}
+
+func TestPlanUpgradeMonthly(t *testing.T) {
+	t0 := planFuture(time.December, 5)
+	e := newPlanEnv(t, t0)
+	basic := e.plan("Basic", 1, 1000, 10, nil)
+	std := e.plan("Standard", 2, 3000, 20, nil)
+	pro := e.plan("Pro", 3, 5000, 35, nil)
+	user := e.user()
+	end1 := addMonthsClamped(t0, 1)
+
+	// 没有生效中的套餐时不能升级
+	if _, err := e.svc.CreateUpgradeOrder(e.ctx, user, std.Code, true, ""); !errors.Is(err, ErrNoCurrentPlan) {
+		t.Fatalf("upgrade without a plan: %v", err)
+	}
+	e.buy(user, basic, PlanTermMonth)
+	e.at(t0.Add(10 * 24 * time.Hour))
+	e.buy(user, basic, PlanTermMonth) // queued for the next month
+	e.at(t0.Add(15 * 24 * time.Hour))
+	// 不能升级到更低或相同档位
+	if _, err := e.svc.CreateUpgradeOrder(e.ctx, user, basic.Code, true, ""); !errors.Is(err, ErrUpgradeNotHigher) {
+		t.Fatalf("upgrade to the same plan: %v", err)
+	}
+	q := findQuote(e.view(user).Upgrades, std.Code)
+	if !q.Available || q.Amount != 10 || q.CreditsNow != 2000 || q.RemainingMonths != 1 || !q.WindowEnd.Equal(end1) {
+		t.Fatalf("quote = %+v", q)
+	}
+	// 月付 Basic 升级到 Standard
+	order := e.upgrade(user, std)
+	if order.Amount != 10 || order.OrderType != OrderTypePlanUpgrade || order.PlanName != "Standard" {
+		t.Fatalf("upgrade order = %+v", order)
+	}
+	lots := e.subLots(user)
+	if len(lots) != 3 || lots[2].Remaining != 2000 || !lots[2].Expires.Equal(end1) {
+		t.Fatalf("lots = %+v", lots)
+	}
+	v := e.view(user)
+	if v.Current.Plan.Code != std.Code || v.Current.Credits != 3000 {
+		t.Fatalf("current after upgrade = %+v", v.Current)
+	}
+	// 排队中的购买不受影响
+	if len(v.Queued) != 1 || v.Queued[0].PlanCode != basic.Code {
+		t.Fatalf("queued = %+v", v.Queued)
+	}
+	// A further upgrade pays and grants only the remaining difference.
+	if q = findQuote(v.Upgrades, pro.Code); q.Amount != 15 || q.CreditsNow != 2000 {
+		t.Fatalf("quote to Pro = %+v", q)
+	}
+	if _, err := e.svc.CreateUpgradeOrder(e.ctx, user, basic.Code, true, ""); !errors.Is(err, ErrUpgradeNotHigher) {
+		t.Fatalf("downgrade through upgrade: %v", err)
+	}
+	e.at(end1.Add(time.Minute))
+	if v = e.view(user); v.Current.Plan.Code != basic.Code || v.Current.Credits != 1000 {
+		t.Fatalf("queued purchase after start = %+v", v.Current)
+	}
+}
+
+func TestPlanUpgradeAnnual(t *testing.T) {
+	t0 := planFuture(time.February, 10)
+	e := newPlanEnv(t, t0)
+	basic := e.plan("Basic", 1, 1000, 10, planPrice(100))
+	std := e.plan("Standard", 2, 3000, 20, planPrice(200))
+	monthlyOnly := e.plan("Max", 3, 9000, 90, nil)
+	user := e.user()
+	e.buy(user, basic, PlanTermYear)
+	e.at(addMonthsClamped(t0, 2).Add(time.Hour)) // month 3
+	e.grantDue()
+	// 目标套餐没有年付价格
+	if _, err := e.svc.CreateUpgradeOrder(e.ctx, user, monthlyOnly.Code, true, ""); !errors.Is(err, ErrUpgradeNoAnnual) {
+		t.Fatalf("upgrade to a monthly-only plan: %v", err)
+	}
+	q := findQuote(e.view(user).Upgrades, std.Code)
+	if q.RemainingMonths != 10 || q.Amount != 83.33 || q.CreditsNow != 2000 {
+		t.Fatalf("quote = %+v", q)
+	}
+	e.upgrade(user, std)
+	// 年付升级后剩余月份按新套餐发放
+	for _, r := range e.grantRows(user) {
+		switch {
+		case r.Kind == "upgrade":
+			if r.Month != 3 || r.Credits != 2000 || !r.Granted || r.Plan != "Standard" {
+				t.Fatalf("top-up = %+v", r)
+			}
+		case r.Month <= 3:
+			if r.Plan != "Basic" || r.Credits != 1000 || !r.Granted {
+				t.Fatalf("month %d = %+v", r.Month, r)
+			}
+		default:
+			if r.Plan != "Standard" || r.Credits != 3000 || r.Granted {
+				t.Fatalf("month %d = %+v", r.Month, r)
+			}
+		}
+	}
+	lots := e.subLots(user)
+	if last := lots[len(lots)-1]; last.Remaining != 2000 || !last.Expires.Equal(addMonthsClamped(t0, 3)) {
+		t.Fatalf("top-up lot = %+v", last)
+	}
+	e.at(addMonthsClamped(t0, 3).Add(time.Minute))
+	e.grantDue()
+	if lots = e.subLots(user); lots[len(lots)-1].Remaining != 3000 {
+		t.Fatalf("month 4 = %+v", lots[len(lots)-1])
+	}
+}
+
+func TestQuoteUpgradeRounding(t *testing.T) {
+	cur := &CurrentPlanDTO{
+		Purchase:   PlanPurchaseDTO{Term: PlanTermYear, Months: 12, Amount: 10000},
+		Plan:       PlanDTO{TierRank: 1, MonthlyPrice: 1000, AnnualPrice: planPrice(10000), MonthlyCredits: 1000},
+		MonthIndex: 3, Credits: 1000,
+	}
+	target := PlanDTO{Code: "std", TierRank: 2, IsEnabled: true, MonthlyPrice: 2000, AnnualPrice: planPrice(20000), MonthlyCredits: 3000}
+	if q, err := quoteUpgrade(cur, target, "JPY"); err != nil || q.Amount != 8333 || q.RemainingMonths != 10 {
+		t.Fatalf("JPY quote = %+v, %v", q, err)
+	}
+	if q, err := quoteUpgrade(cur, target, "USD"); err != nil || q.Amount != 8333.33 {
+		t.Fatalf("USD quote = %+v, %v", q, err)
+	}
+	// Without a current annual price, the amount paid stands in for it.
+	cur.Plan.AnnualPrice = nil
+	cur.Purchase.Amount = 12000
+	if q, err := quoteUpgrade(cur, target, "JPY"); err != nil || q.Amount != 6667 {
+		t.Fatalf("quote from the amount paid = %+v, %v", q, err)
+	}
+	target.MonthlyCredits = 1000
+	if _, err := quoteUpgrade(cur, target, "JPY"); !errors.Is(err, ErrUpgradeNoGain) {
+		t.Fatalf("no credit gain: %v", err)
+	}
+}
+
+func TestPlanUpgradeConfirmedLate(t *testing.T) {
+	t0 := planFuture(time.May, 3)
+	e := newPlanEnv(t, t0)
+	cfg, _ := e.stripeStub()
+	basic := e.plan("Basic", 1, 1000, 10, planPrice(100))
+	std := e.plan("Standard", 2, 3000, 20, planPrice(200))
+
+	// Annual: an upgrade ordered in month 3 is confirmed in month 4.
+	user := e.user()
+	e.buy(user, basic, PlanTermYear)
+	e.at(addMonthsClamped(t0, 2).Add(time.Hour))
+	e.grantDue()
+	spec, err := e.svc.upgradeSpec(e.ctx, user, std.Code, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := e.pay.createPlanOrderWithConfig(e.ctx, cfg, user, spec, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.at(addMonthsClamped(t0, 3).Add(2 * time.Hour))
+	e.grantDue()
+	if _, err := e.pay.completeOrder(e.ctx, order.OrderNo, "stripe", "pi_late_"+e.tag, order.Amount, "usd", "d"); err != nil {
+		t.Fatal(err)
+	}
+	month4End := addMonthsClamped(t0, 4)
+	rows, err := e.pool.Query(e.ctx, `
+		SELECT g.month_index, l.remaining::float8, l.expires_at FROM subscription_grants g JOIN credit_lots l ON l.id = g.lot_id
+		WHERE g.user_id=$1 AND g.kind='upgrade' ORDER BY g.month_index`, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var months []int
+	for rows.Next() {
+		var month int
+		var remaining float64
+		var expires time.Time
+		if err := rows.Scan(&month, &remaining, &expires); err != nil {
+			t.Fatal(err)
+		}
+		// The ended month 3 keeps its top-up until month 4 ends.
+		if remaining != 2000 || !expires.Equal(month4End) {
+			t.Fatalf("top-up for month %d: %v until %v", month, remaining, expires)
+		}
+		months = append(months, month)
+	}
+	rows.Close()
+	if len(months) != 2 || months[0] != 3 || months[1] != 4 {
+		t.Fatalf("top-up months = %v", months)
+	}
+	for _, r := range e.grantRows(user) {
+		if r.Kind == "month" && r.Month >= 5 && (r.Credits != 3000 || r.Plan != "Standard") {
+			t.Fatalf("month %d = %+v", r.Month, r)
+		}
+	}
+
+	// Monthly: confirmed after the purchase ended, the top-up lasts a month.
+	other := e.user()
+	start := e.clock
+	e.buy(other, basic, PlanTermMonth)
+	e.at(start.Add(20 * 24 * time.Hour))
+	spec, err = e.svc.upgradeSpec(e.ctx, other, std.Code, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err = e.pay.createPlanOrderWithConfig(e.ctx, cfg, other, spec, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.at(addMonthsClamped(start, 1).Add(24 * time.Hour))
+	if _, err := e.pay.completeOrder(e.ctx, order.OrderNo, "stripe", "pi_late2_"+e.tag, order.Amount, "usd", "d"); err != nil {
+		t.Fatal(err)
+	}
+	lots := e.subLots(other)
+	if len(lots) != 2 || lots[1].Remaining != 2000 || !lots[1].Expires.Equal(addMonthsClamped(e.clock, 1)) {
+		t.Fatalf("late monthly top-up = %+v", lots)
+	}
+}
+
+func TestPlanConcurrentPurchasesQueue(t *testing.T) {
+	t0 := planFuture(time.June, 1)
+	e := newPlanEnv(t, t0)
+	basic := e.plan("Basic", 1, 1000, 10, nil)
 	user := e.user()
 	var wg sync.WaitGroup
-	var ok atomic.Int32
-	for i := 0; i < 3; i++ {
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := e.svc.StartCheckout(e.ctx, user, plan.Code, "JPY", ""); err == nil {
-				ok.Add(1)
-			}
+			_, err := e.svc.CreatePlanOrder(e.ctx, user, basic.Code, PlanTermMonth, true, "")
+			errs <- err
 		}()
 	}
 	wg.Wait()
-	var open int
-	if err := e.pool.QueryRow(e.ctx, `SELECT COUNT(*) FROM subscriptions WHERE user_id=$1 AND status='incomplete'`, user).Scan(&open); err != nil {
-		t.Fatal(err)
-	}
-	if ok.Load() != 1 || open != 1 {
-		t.Fatalf("concurrent checkouts ok=%d open=%d", ok.Load(), open)
-	}
-}
-
-func TestAddMonthsClamped(t *testing.T) {
-	jan31 := time.Date(2027, 1, 31, 8, 0, 0, 0, time.UTC)
-	for k, want := range map[int]string{1: "2027-02-28", 2: "2027-03-31", 3: "2027-04-30", 13: "2028-02-29"} {
-		if got := addMonthsClamped(jan31, k).Format("2006-01-02"); got != want {
-			t.Fatalf("Jan 31 + %d months = %s, want %s", k, got, want)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
-	from, to := monthlyWindow(jan31, addMonthsClamped(jan31, 12), 12)
-	if from.Format("2006-01-02") != "2027-12-31" || to.Format("2006-01-02") != "2028-01-31" {
-		t.Fatalf("12th window = %v - %v", from, to)
+	v := e.view(user)
+	if len(v.Purchases) != 2 {
+		t.Fatalf("purchases = %+v", v.Purchases)
 	}
-	if math.Abs(float64(addMonthsClamped(jan31, 0).Sub(jan31))) > 0 {
-		t.Fatal("zero months moved the date")
-	}
-}
-
-func TestSubscriptionWebhookFailureIsRecordedAndRetried(t *testing.T) {
-	e := newSubEnv(t)
-	plan := e.plan("basic", 1, "month", 1000)
-	user := e.user()
-	res, err := e.svc.StartCheckout(e.ctx, user, plan.Code, "JPY", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, invoiceID := e.fake.completeCheckout(e.sessionFor(res.PublicID), true)
-	eventID := "evt_retry_" + e.tag
-	raw, _ := json.Marshal(map[string]any{"id": eventID, "type": "invoice.paid", "data": map[string]any{"object": map[string]any{"id": invoiceID}}})
-
-	// Stripe is unavailable: the event is recorded as failed and an error is returned, so
-	// the webhook answers with a non-2xx status and Stripe delivers it again.
-	e.fake.failNextInvoiceRead = true
-	if err := e.svc.HandleStripeEvent(e.ctx, raw); err == nil {
-		t.Fatal("processing failure was not reported")
-	}
-	var result, message string
-	if err := e.pool.QueryRow(e.ctx, `SELECT result, error FROM stripe_events WHERE event_id=$1`, eventID).Scan(&result, &message); err != nil {
-		t.Fatal(err)
-	}
-	if result != "failed" || message == "" || len(e.grants(res.PublicID)) != 0 {
-		t.Fatalf("after failure: result=%s error=%q grants=%d", result, message, len(e.grants(res.PublicID)))
-	}
-
-	// The redelivery succeeds and grants once.
-	if err := e.svc.HandleStripeEvent(e.ctx, raw); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.pool.QueryRow(e.ctx, `SELECT result, error FROM stripe_events WHERE event_id=$1`, eventID).Scan(&result, &message); err != nil {
-		t.Fatal(err)
-	}
-	if result != "processed" || message != "" || len(e.grants(res.PublicID)) != 1 {
-		t.Fatalf("after retry: result=%s error=%q grants=%d", result, message, len(e.grants(res.PublicID)))
+	first, second := v.Purchases[1], v.Purchases[0]
+	if !first.StartsAt.Equal(t0) || !second.StartsAt.Equal(first.EndsAt) {
+		t.Fatalf("purchases overlap: %v-%v and %v-%v", first.StartsAt, first.EndsAt, second.StartsAt, second.EndsAt)
 	}
 }
 
-func TestSubscriptionPlanRepricingKeepsExistingSubscribers(t *testing.T) {
-	e := newSubEnv(t)
-	basic := e.plan("basic", 1, "month", 1000)
-	oldJPY, _ := basic.price("JPY")
-	oldUSD, _ := basic.price("USD")
+func TestPlanExpiryReminder(t *testing.T) {
+	t0 := planFuture(time.July, 1)
+	e := newPlanEnv(t, t0)
+	basic := e.plan("Basic", 1, 1000, 10, nil)
+	alone, renewed := e.user(), e.user()
+	e.buy(alone, basic, PlanTermMonth)
+	e.buy(renewed, basic, PlanTermMonth)
+	e.buy(renewed, basic, PlanTermMonth)
+	end := addMonthsClamped(t0, 1)
+	count := func(user int64) int {
+		var n int
+		if err := e.pool.QueryRow(e.ctx, `SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND type=$2`, user, NotificationPlanExpiring).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	e.at(end.Add(-4 * 24 * time.Hour))
+	e.remind()
+	if count(alone) != 0 {
+		t.Fatal("reminded more than 3 days ahead")
+	}
+	// 到期前 3 天提醒，只提醒一次；已续费则不提醒
+	e.at(end.Add(-3*24*time.Hour + time.Minute))
+	e.remind()
+	e.remind()
+	if count(alone) != 1 || count(renewed) != 0 {
+		t.Fatalf("reminders: alone=%d renewed=%d", count(alone), count(renewed))
+	}
+	var content string
+	if err := e.pool.QueryRow(e.ctx, `SELECT content FROM notifications WHERE user_id=$1 AND type=$2`, alone, NotificationPlanExpiring).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(content), &payload); err != nil || payload["plan"] != "Basic" {
+		t.Fatalf("content = %s, %v", content, err)
+	}
+	if endsAt, err := time.Parse(time.RFC3339, payload["ends_at"]); err != nil || !endsAt.Equal(end) {
+		t.Fatalf("ends_at = %s", payload["ends_at"])
+	}
+	// The renewed user is reminded before the queued purchase ends.
+	e.at(addMonthsClamped(end, 1).Add(-2 * 24 * time.Hour))
+	e.remind()
+	if count(renewed) != 1 {
+		t.Fatalf("renewed user reminders = %d", count(renewed))
+	}
+}
+
+func TestPlanAdminListAndDetail(t *testing.T) {
+	e := newPlanEnv(t, planFuture(time.August, 1))
+	basic := e.plan("Basic", 1, 1000, 10, planPrice(100))
+	std := e.plan("Standard", 2, 3000, 20, planPrice(200))
 	user := e.user()
-	publicID, stripeSub := e.subscribe(user, basic, "JPY")
-	end := e.grants(publicID)[0].End
+	first := e.buy(user, basic, PlanTermYear)
+	e.buy(user, basic, PlanTermMonth)
+	e.upgrade(user, std)
 
-	// The plan is repriced: new purchases use the new Stripe price.
-	newJPY := e.fake.addPrice("JPY", "month", 1500, true)
-	updated, err := e.svc.UpsertPlan(e.ctx, PlanInput{Code: basic.Code, Name: basic.Name, TierRank: 1, Interval: "month", MonthlyCredits: 1000, IsEnabled: true,
-		StripePrices: map[string]string{"JPY": newJPY, "USD": oldUSD.StripePriceID}})
+	items, total, err := e.svc.ListPurchases(e.ctx, PurchaseActive, first.OrderNo, 1, 20)
+	if err != nil || total != 1 || items[0].Status != PurchaseActive || items[0].PlanCode != std.Code || items[0].Months != 12 {
+		t.Fatalf("active purchases = %+v (%d), %v", items, total, err)
+	}
+	queued, total, err := e.svc.ListPurchases(e.ctx, PurchaseQueued, items[0].UserPublicID, 1, 20)
+	if err != nil || total != 1 || queued[0].Term != PlanTermMonth {
+		t.Fatalf("queued purchases = %+v (%d), %v", queued, total, err)
+	}
+	if _, _, err := e.svc.ListPurchases(e.ctx, "bogus", "", 1, 20); err == nil {
+		t.Fatal("unknown status accepted")
+	}
+	detail, err := e.svc.PurchaseDetail(e.ctx, items[0].PublicID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := updated.price("JPY"); p.StripePriceID != newJPY || p.UnitAmount != 1500 || len(updated.Prices) != 2 {
-		t.Fatalf("repriced plan prices = %+v", updated.Prices)
+	granted := 0
+	for _, g := range detail.Grants {
+		if g.GrantedAt != nil {
+			granted++
+		}
 	}
+	if len(detail.Grants) != 13 || granted != 2 {
+		t.Fatalf("grants = %d, granted = %d", len(detail.Grants), granted)
+	}
+	if len(detail.Orders) != 2 || detail.Orders[0].OrderType != OrderTypePlan || detail.Orders[1].OrderType != OrderTypePlanUpgrade {
+		t.Fatalf("orders = %+v", detail.Orders)
+	}
+	if _, err := e.svc.PurchaseDetail(e.ctx, "plp_missing"); err == nil {
+		t.Fatal("missing purchase found")
+	}
+}
 
-	// The existing subscriber still renews on the old price, is still credited, and sees
-	// the amount they will actually be charged.
-	e.clock = end.Add(time.Minute)
-	renewal := e.fake.renew(stripeSub, true)
-	e.mustDeliver("invoice.paid", renewal, nil)
-	if len(e.grants(publicID)) != 2 {
-		t.Fatalf("renewal on the old price was not credited: %+v", e.grants(publicID))
-	}
-	me, err := e.svc.MySubscription(e.ctx, user)
-	if err != nil || me.NextChargeAmount == nil || *me.NextChargeAmount != oldJPY.UnitAmount {
-		t.Fatalf("next charge = %v, %v; want %v", me.NextChargeAmount, err, oldJPY.UnitAmount)
-	}
-
-	// A new subscriber is checked out on the new price.
-	res, err := e.svc.StartCheckout(e.ctx, e.user(), basic.Code, "JPY", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := e.fake.sessions[e.sessionFor(res.PublicID)].priceID; got != newJPY {
-		t.Fatalf("new checkout price = %s, want %s", got, newJPY)
+// TestPlanLedgerConsistency runs last: plan grants keep wallet totals and lots in step.
+func TestPlanLedgerConsistency(t *testing.T) {
+	e := newPlanEnv(t, planFuture(time.September, 1))
+	if n, err := e.b.CountLedgerMismatches(e.ctx); err != nil || n != 0 {
+		t.Fatalf("ledger mismatches = %d, %v", n, err)
 	}
 }

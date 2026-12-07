@@ -1,19 +1,17 @@
 package handler
 
 import (
-	"log"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/starai/api/internal/middleware"
 	"github.com/starai/api/internal/service"
 	"github.com/starai/api/internal/util"
 )
 
 // requestSiteBase returns the origin of the page that made the request. It is used for
-// Stripe return URLs only when BASE_URL is not configured.
+// payment return URLs only when BASE_URL is not configured.
 func requestSiteBase(c *gin.Context) string {
 	for _, raw := range []string{c.GetHeader("Origin"), c.GetHeader("Referer")} {
 		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
@@ -36,171 +34,144 @@ func requestSiteBase(c *gin.Context) string {
 
 func (h *Handler) subscriptionsReady(c *gin.Context) bool {
 	if h.subscriptions == nil {
-		util.Fail(c, 503, 503, "订阅功能未启用")
+		util.Fail(c, 503, 503, "套餐功能未启用")
 		return false
 	}
 	return true
 }
 
-// ListSubscriptionPlans returns the enabled plans for the pricing page. Stripe price ids
-// are not exposed.
+// ListSubscriptionPlans returns the enabled plans and the platform payment currency.
 func (h *Handler) ListSubscriptionPlans(c *gin.Context) {
 	if h.subscriptions == nil {
-		util.OK(c, map[string]interface{}{"items": []interface{}{}})
+		util.OK(c, map[string]interface{}{"items": []interface{}{}, "currency": ""})
 		return
 	}
-	plans, err := h.subscriptions.ListPlans(c.Request.Context(), false, false)
+	plans, err := h.subscriptions.ListPlans(c.Request.Context(), false)
 	if err != nil {
 		util.InternalError(c, err.Error())
 		return
 	}
-	util.OK(c, map[string]interface{}{"items": plans})
+	cfg, _ := h.payment.ProviderConfig(c.Request.Context())
+	util.OK(c, map[string]interface{}{"items": plans, "currency": cfg.Currency})
 }
 
-// GetMySubscription returns the user's subscription with the plans they can switch to
-// and the currency they are locked to.
+// GetMySubscription returns the user's current plan, queued purchases, grants, purchase
+// preview dates and upgrade quotes.
 func (h *Handler) GetMySubscription(c *gin.Context) {
 	if !h.subscriptionsReady(c) {
 		return
 	}
-	ctx := c.Request.Context()
+	view, err := h.subscriptions.MyPlan(c.Request.Context(), c.GetInt64("user_id"))
+	if err != nil {
+		util.InternalError(c, err.Error())
+		return
+	}
+	util.OK(c, view)
+}
+
+// planOrderMode applies the recharge rules to plan orders: online payment must be
+// enabled, and the mock channel is used only where mockPaymentAllowed permits it.
+func (h *Handler) planOrderMode(c *gin.Context, channel string) (mock bool, ok bool) {
+	cfg, _ := h.wallet.GetPaymentConfig(c.Request.Context())
+	if enabled, isBool := cfg["payment_enabled"].(bool); !isBool || !enabled {
+		util.Forbidden(c, "在线支付未开启")
+		return false, false
+	}
+	if mockPaymentAllowed(h.cfg.AppEnv) && (channel == "" || channel == "mock") {
+		return true, true
+	}
+	switch channel {
+	case "mock":
+		util.Forbidden(c, "当前运行环境不支持模拟支付")
+		return false, false
+	case "", "generic", "stripe", "paypal":
+		return false, true
+	}
+	util.BadRequest(c, "不支持的支付渠道")
+	return false, false
+}
+
+func (h *Handler) notifyPlanOrder(c *gin.Context, userID int64, orderType, planName string) {
+	title, typ := "套餐购买成功", service.NotificationPlanPurchased
+	if orderType == service.OrderTypePlanUpgrade {
+		title, typ = "套餐升级成功", service.NotificationPlanUpgraded
+	}
+	_ = h.ops.CreateNotification(c.Request.Context(), userID, title, planName, typ)
+}
+
+// CreateSubscriptionOrder creates the payment order for buying a plan (monthly or annual).
+func (h *Handler) CreateSubscriptionOrder(c *gin.Context) {
+	if !h.subscriptionsReady(c) {
+		return
+	}
+	var req struct {
+		PlanCode string `json:"plan_code"`
+		Term     string `json:"term"`
+		Channel  string `json:"channel"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.PlanCode) == "" {
+		util.BadRequest(c, "参数错误")
+		return
+	}
+	mock, ok := h.planOrderMode(c, req.Channel)
+	if !ok {
+		return
+	}
 	userID := c.GetInt64("user_id")
-	pricing, err := h.subscriptions.Pricing(ctx, userID)
+	order, err := h.subscriptions.CreatePlanOrder(c.Request.Context(), userID, req.PlanCode, strings.TrimSpace(req.Term), mock, requestSiteBase(c))
 	if err != nil {
-		util.InternalError(c, err.Error())
+		util.BadRequest(c, err.Error())
 		return
 	}
-	sub, err := h.subscriptions.MySubscription(ctx, userID)
-	if err != nil {
-		util.InternalError(c, err.Error())
-		return
+	if order.Status == "paid" {
+		h.notifyPlanOrder(c, userID, order.OrderType, order.PlanName)
 	}
-	util.OK(c, map[string]interface{}{
-		"subscription":          sub,
-		"plans":                 pricing.Plans,
-		"locked_currency":       pricing.LockedCurrency,
-		"has_open_subscription": pricing.HasOpen,
-	})
+	util.Created(c, order)
 }
 
-func (h *Handler) StartSubscriptionCheckout(c *gin.Context) {
+// CreateSubscriptionUpgradeOrder creates the payment order that upgrades the current plan.
+func (h *Handler) CreateSubscriptionUpgradeOrder(c *gin.Context) {
 	if !h.subscriptionsReady(c) {
 		return
 	}
 	var req struct {
 		PlanCode string `json:"plan_code"`
-		Currency string `json:"currency"`
+		Channel  string `json:"channel"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.PlanCode) == "" {
 		util.BadRequest(c, "参数错误")
 		return
 	}
-	result, err := h.subscriptions.StartCheckout(c.Request.Context(), c.GetInt64("user_id"), req.PlanCode, req.Currency, requestSiteBase(c))
+	mock, ok := h.planOrderMode(c, req.Channel)
+	if !ok {
+		return
+	}
+	userID := c.GetInt64("user_id")
+	order, err := h.subscriptions.CreateUpgradeOrder(c.Request.Context(), userID, req.PlanCode, mock, requestSiteBase(c))
 	if err != nil {
 		util.BadRequest(c, err.Error())
 		return
 	}
-	util.OK(c, result)
-}
-
-func (h *Handler) ChangeSubscriptionPlan(c *gin.Context) {
-	if !h.subscriptionsReady(c) {
-		return
+	if order.Status == "paid" {
+		h.notifyPlanOrder(c, userID, order.OrderType, order.PlanName)
 	}
-	var req struct {
-		PlanCode string `json:"plan_code"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.PlanCode) == "" {
-		util.BadRequest(c, "参数错误")
-		return
-	}
-	sub, err := h.subscriptions.ChangePlan(c.Request.Context(), c.GetInt64("user_id"), req.PlanCode)
-	if err != nil {
-		util.BadRequest(c, err.Error())
-		return
-	}
-	util.OK(c, sub)
-}
-
-func (h *Handler) RevertSubscriptionChange(c *gin.Context) {
-	if !h.subscriptionsReady(c) {
-		return
-	}
-	sub, err := h.subscriptions.RevertPendingChange(c.Request.Context(), c.GetInt64("user_id"))
-	if err != nil {
-		util.BadRequest(c, err.Error())
-		return
-	}
-	util.OK(c, sub)
-}
-
-func (h *Handler) CancelSubscription(c *gin.Context) {
-	if !h.subscriptionsReady(c) {
-		return
-	}
-	sub, err := h.subscriptions.Cancel(c.Request.Context(), c.GetInt64("user_id"))
-	if err != nil {
-		util.BadRequest(c, err.Error())
-		return
-	}
-	util.OK(c, sub)
-}
-
-func (h *Handler) ResumeSubscription(c *gin.Context) {
-	if !h.subscriptionsReady(c) {
-		return
-	}
-	sub, err := h.subscriptions.Resume(c.Request.Context(), c.GetInt64("user_id"))
-	if err != nil {
-		util.BadRequest(c, err.Error())
-		return
-	}
-	util.OK(c, sub)
-}
-
-// SubscriptionPortal returns a Stripe Customer Portal link (payment methods and invoices).
-func (h *Handler) SubscriptionPortal(c *gin.Context) {
-	if !h.subscriptionsReady(c) {
-		return
-	}
-	link, err := h.subscriptions.PortalURL(c.Request.Context(), c.GetInt64("user_id"), requestSiteBase(c))
-	if err != nil {
-		util.BadRequest(c, err.Error())
-		return
-	}
-	util.OK(c, map[string]interface{}{"url": link})
-}
-
-// handleSubscriptionWebhook processes a Stripe subscription event. A processing failure
-// answers 500 so that Stripe delivers the event again.
-func (h *Handler) handleSubscriptionWebhook(c *gin.Context, raw []byte) {
-	ctx := c.Request.Context()
-	if err := h.subscriptions.VerifyWebhook(ctx, raw, c.GetHeader("Stripe-Signature")); err != nil {
-		middleware.RecordPaymentWebhookRejected()
-		util.BadRequest(c, err.Error())
-		return
-	}
-	if err := h.subscriptions.HandleStripeEvent(ctx, raw); err != nil {
-		log.Printf("stripe subscription webhook failed: %v", err)
-		util.InternalError(c, "订阅事件处理失败，等待 Stripe 重试")
-		return
-	}
-	util.OK(c, map[string]interface{}{"handled": true})
+	util.Created(c, order)
 }
 
 func (h *Handler) AdminListSubscriptionPlans(c *gin.Context) {
 	if !h.subscriptionsReady(c) {
 		return
 	}
-	plans, err := h.subscriptions.ListPlans(c.Request.Context(), true, true)
+	plans, err := h.subscriptions.ListPlans(c.Request.Context(), true)
 	if err != nil {
 		util.InternalError(c, err.Error())
 		return
 	}
-	util.OK(c, map[string]interface{}{"items": plans})
+	cfg, _ := h.payment.ProviderConfig(c.Request.Context())
+	util.OK(c, map[string]interface{}{"items": plans, "currency": cfg.Currency})
 }
 
-// AdminUpsertSubscriptionPlan creates or updates a plan; each Stripe price is validated.
+// AdminUpsertSubscriptionPlan creates or updates a plan by code.
 func (h *Handler) AdminUpsertSubscriptionPlan(c *gin.Context) {
 	if !h.subscriptionsReady(c) {
 		return
@@ -216,46 +187,39 @@ func (h *Handler) AdminUpsertSubscriptionPlan(c *gin.Context) {
 		return
 	}
 	h.admin.LogOperation(c.Request.Context(), c.GetInt64("admin_id"), "upsert_subscription_plan", "subscription_plan", plan.Code,
-		map[string]interface{}{"monthly_credits": plan.MonthlyCredits, "interval": plan.Interval, "enabled": plan.IsEnabled, "prices": plan.Prices})
+		map[string]interface{}{"monthly_credits": plan.MonthlyCredits, "monthly_price": plan.MonthlyPrice,
+			"annual_price": plan.AnnualPrice, "tier_rank": plan.TierRank, "enabled": plan.IsEnabled})
 	util.OK(c, plan)
 }
 
+// AdminListSubscriptions lists plan purchases (status: active, queued, ended or all).
 func (h *Handler) AdminListSubscriptions(c *gin.Context) {
 	if !h.subscriptionsReady(c) {
 		return
 	}
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-	items, total, err := h.subscriptions.ListSubscriptions(c.Request.Context(), strings.TrimSpace(c.Query("status")), page, pageSize)
+	status := strings.TrimSpace(c.Query("status"))
+	if status == "all" {
+		status = ""
+	}
+	items, total, err := h.subscriptions.ListPurchases(c.Request.Context(), status, c.Query("q"), page, pageSize)
 	if err != nil {
-		util.InternalError(c, err.Error())
+		util.BadRequest(c, err.Error())
 		return
 	}
 	util.OK(c, map[string]interface{}{"items": items, "total": total, "page": page, "page_size": pageSize})
 }
 
+// AdminGetSubscription returns a purchase with its monthly grants and payment orders.
 func (h *Handler) AdminGetSubscription(c *gin.Context) {
 	if !h.subscriptionsReady(c) {
 		return
 	}
-	sub, events, err := h.subscriptions.AdminSubscription(c.Request.Context(), c.Param("id"))
+	detail, err := h.subscriptions.PurchaseDetail(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		util.NotFound(c, err.Error())
 		return
 	}
-	util.OK(c, map[string]interface{}{"subscription": sub, "events": events})
-}
-
-// AdminResyncSubscription refreshes a subscription from Stripe and grants missed credits.
-func (h *Handler) AdminResyncSubscription(c *gin.Context) {
-	if !h.subscriptionsReady(c) {
-		return
-	}
-	sub, err := h.subscriptions.AdminResync(c.Request.Context(), c.Param("id"))
-	if err != nil {
-		util.BadRequest(c, err.Error())
-		return
-	}
-	h.admin.LogOperation(c.Request.Context(), c.GetInt64("admin_id"), "resync_subscription", "subscription", c.Param("id"), nil)
-	util.OK(c, sub)
+	util.OK(c, detail)
 }

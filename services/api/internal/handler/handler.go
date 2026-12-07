@@ -181,12 +181,8 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.POST("/recharge/card", h.RedeemCard)
 			auth.POST("/payment/orders", h.CreatePaymentOrder)
 			auth.GET("/subscriptions/me", h.GetMySubscription)
-			auth.POST("/subscriptions/checkout", h.StartSubscriptionCheckout)
-			auth.POST("/subscriptions/change", h.ChangeSubscriptionPlan)
-			auth.POST("/subscriptions/revert-change", h.RevertSubscriptionChange)
-			auth.POST("/subscriptions/cancel", h.CancelSubscription)
-			auth.POST("/subscriptions/resume", h.ResumeSubscription)
-			auth.POST("/subscriptions/portal", h.SubscriptionPortal)
+			auth.POST("/subscriptions/orders", h.CreateSubscriptionOrder)
+			auth.POST("/subscriptions/upgrade-orders", h.CreateSubscriptionUpgradeOrder)
 			auth.GET("/payment/orders/:order_no", h.GetPaymentOrder)
 			auth.POST("/chat/conversations", h.CreateConversation)
 			auth.GET("/chat/conversations", h.ListConversations)
@@ -334,7 +330,6 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.POST("/subscription-plans", superAdminOnly, h.AdminUpsertSubscriptionPlan)
 			adm.GET("/subscriptions", h.AdminListSubscriptions)
 			adm.GET("/subscriptions/:id", h.AdminGetSubscription)
-			adm.POST("/subscriptions/:id/resync", superAdminOnly, h.AdminResyncSubscription)
 			adm.POST("/payment-packages", superAdminOnly, h.AdminCreatePaymentPackage)
 			adm.PATCH("/payment-packages/:id", superAdminOnly, h.AdminUpdatePaymentPackage)
 			adm.DELETE("/payment-packages/:id", superAdminOnly, h.AdminDeletePaymentPackage)
@@ -1186,11 +1181,6 @@ func (h *Handler) StripePaymentWebhook(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// Subscription events share the endpoint and signing secret with one-time payments.
-	if h.subscriptions != nil && service.IsSubscriptionEvent(raw) {
-		h.handleSubscriptionWebhook(c, raw)
-		return
-	}
 	result, handled, err := h.payment.CompleteStripeWebhook(c.Request.Context(), raw, c.GetHeader("Stripe-Signature"))
 	if err != nil {
 		middleware.RecordPaymentWebhookRejected()
@@ -1234,7 +1224,13 @@ func readPaymentWebhookBody(c *gin.Context, maxBytes int64) ([]byte, bool) {
 }
 
 func (h *Handler) notifyPaymentCompletion(c *gin.Context, result *service.PaymentCompletion) {
-	if result != nil && !result.AlreadyPaid {
+	if result == nil || result.AlreadyPaid {
+		return
+	}
+	switch result.OrderType {
+	case service.OrderTypePlan, service.OrderTypePlanUpgrade:
+		h.notifyPlanOrder(c, result.UserID, result.OrderType, result.PlanName)
+	default:
 		_ = h.ops.CreateNotification(c.Request.Context(), result.UserID, "充值成功",
 			fmt.Sprintf("在线充值到账 %.2f 算力", result.ComputeCredited), "wallet")
 	}

@@ -1,103 +1,87 @@
--- 订阅套餐（add-subscription-plans）
--- 扣款和计费周期以 Stripe 为准；平台镜像订阅状态，并在账单已付时通过账本发放算力。
+-- 包月套餐（add-subscription-plans）
+-- 用户通过现有的一次性支付购买月付或年付套餐，不自动续费；算力按月发放到账本。
 
 CREATE TABLE IF NOT EXISTS subscription_plans (
   id BIGSERIAL PRIMARY KEY,
   code VARCHAR(64) UNIQUE NOT NULL,
   name VARCHAR(128) NOT NULL,
   description TEXT NOT NULL DEFAULT '',
-  -- 数字越大档位越高，用来区分升级和降级
+  -- 数字越大档位越高，用来判断能否升级
   tier_rank INT NOT NULL DEFAULT 0,
-  billing_interval VARCHAR(8) NOT NULL,
-  -- 每个发放窗口（月付为每期，年付为每月）发放的算力
   monthly_credits NUMERIC(18,6) NOT NULL,
+  -- 价格使用平台支付币种（payment_currency）
+  monthly_price NUMERIC(18,2) NOT NULL,
+  -- 为空表示不提供年付
+  annual_price NUMERIC(18,2),
   is_enabled BOOLEAN NOT NULL DEFAULT true,
   sort_order INT NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT subscription_plans_interval_check CHECK (billing_interval IN ('month','year')),
-  CONSTRAINT subscription_plans_credits_check CHECK (monthly_credits > 0)
+  CONSTRAINT subscription_plans_credits_check CHECK (monthly_credits > 0),
+  CONSTRAINT subscription_plans_monthly_price_check CHECK (monthly_price > 0),
+  CONSTRAINT subscription_plans_annual_price_check CHECK (annual_price IS NULL OR annual_price > 0)
 );
 
-CREATE TABLE IF NOT EXISTS subscription_plan_prices (
-  id BIGSERIAL PRIMARY KEY,
-  plan_id BIGINT NOT NULL REFERENCES subscription_plans(id) ON DELETE CASCADE,
-  currency VARCHAR(8) NOT NULL,
-  stripe_price_id VARCHAR(128) NOT NULL,
-  -- 从 Stripe 读回的金额（主币种单位），仅用于展示
-  unit_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-  tax_behavior VARCHAR(16) NOT NULL DEFAULT '',
-  -- 调价时旧价格保留为历史（is_current=false），老订阅续费的账单仍能对应到套餐；新购买只用当前价格
-  is_current BOOLEAN NOT NULL DEFAULT true,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT subscription_plan_prices_currency_check CHECK (currency IN ('JPY','USD')),
-  UNIQUE (stripe_price_id)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS subscription_plan_prices_current_uidx ON subscription_plan_prices(plan_id, currency) WHERE is_current;
-
-CREATE TABLE IF NOT EXISTS subscriptions (
+-- 每次付款成功的购买一条；状态按时间计算：未开始为排队中，已过 ends_at 为已结束
+CREATE TABLE IF NOT EXISTS subscription_purchases (
   id BIGSERIAL PRIMARY KEY,
   public_id VARCHAR(32) UNIQUE NOT NULL,
   user_id BIGINT NOT NULL REFERENCES users(id),
+  -- 这笔购买当前的套餐（升级后会变化）
   plan_id BIGINT NOT NULL REFERENCES subscription_plans(id),
-  -- 降级或切换计费周期时，下一期生效的套餐
-  pending_plan_id BIGINT REFERENCES subscription_plans(id),
+  term VARCHAR(8) NOT NULL,
+  months INT NOT NULL,
+  order_no VARCHAR(64) UNIQUE NOT NULL,
+  amount NUMERIC(18,2) NOT NULL,
   currency VARCHAR(8) NOT NULL,
-  status VARCHAR(16) NOT NULL DEFAULT 'incomplete',
-  stripe_customer_id VARCHAR(64) NOT NULL DEFAULT '',
-  stripe_subscription_id VARCHAR(64),
-  -- 订阅在 Stripe 上当前使用的价格（调价后老订阅可能仍是旧价格）
-  stripe_price_id VARCHAR(128),
-  stripe_schedule_id VARCHAR(64),
-  checkout_session_id VARCHAR(128),
-  checkout_expires_at TIMESTAMPTZ,
-  current_period_start TIMESTAMPTZ,
-  current_period_end TIMESTAMPTZ,
-  cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
-  dispute_flag BOOLEAN NOT NULL DEFAULT false,
-  dispute_note TEXT NOT NULL DEFAULT '',
+  starts_at TIMESTAMPTZ NOT NULL,
+  ends_at TIMESTAMPTZ NOT NULL,
+  -- 到期提醒的发送时间
+  reminded_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  ended_at TIMESTAMPTZ,
-  CONSTRAINT subscriptions_status_check CHECK (status IN ('incomplete','active','suspended','canceled','expired'))
+  CONSTRAINT subscription_purchases_term_check CHECK ((term = 'month' AND months = 1) OR (term = 'year' AND months = 12)),
+  CONSTRAINT subscription_purchases_period_check CHECK (ends_at > starts_at)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS subscriptions_stripe_id_uidx ON subscriptions(stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL;
--- 每个用户最多一个未结束的订阅
-CREATE UNIQUE INDEX IF NOT EXISTS subscriptions_user_open_uidx ON subscriptions(user_id)
-  WHERE status IN ('incomplete','active','suspended','canceled');
-CREATE INDEX IF NOT EXISTS subscriptions_status_idx ON subscriptions(status, current_period_end);
+CREATE INDEX IF NOT EXISTS subscription_purchases_user_idx ON subscription_purchases(user_id, ends_at DESC);
+CREATE INDEX IF NOT EXISTS subscription_purchases_reminder_idx ON subscription_purchases(ends_at) WHERE reminded_at IS NULL;
 
+-- 每个月一条（购买时一次生成），升级补发也各记一条
 CREATE TABLE IF NOT EXISTS subscription_grants (
   id BIGSERIAL PRIMARY KEY,
-  subscription_id BIGINT NOT NULL REFERENCES subscriptions(id),
-  -- 发放批次键，例如 in_xxx:m1（某张账单的第 1 个月）或 in_xxx:upgrade；同时作为账本入账的幂等键
-  grant_key VARCHAR(160) UNIQUE NOT NULL,
+  purchase_id BIGINT NOT NULL REFERENCES subscription_purchases(id),
+  user_id BIGINT NOT NULL REFERENCES users(id),
+  -- 第几个月，从 1 开始
+  month_index INT NOT NULL,
+  -- month：每月发放；upgrade：升级补发
   kind VARCHAR(16) NOT NULL,
   plan_id BIGINT NOT NULL REFERENCES subscription_plans(id),
   credits NUMERIC(18,6) NOT NULL,
   window_start TIMESTAMPTZ NOT NULL,
   window_end TIMESTAMPTZ NOT NULL,
-  invoice_id VARCHAR(128) NOT NULL DEFAULT '',
-  lot_id BIGINT,
+  -- 发放键，同时作为账本入账的幂等键
+  grant_key VARCHAR(160) UNIQUE NOT NULL,
+  -- 产生这条记录的订单（购买或升级）
+  order_no VARCHAR(64) NOT NULL DEFAULT '',
+  -- 为空表示待发放
+  granted_at TIMESTAMPTZ,
+  lot_id BIGINT REFERENCES credit_lots(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT subscription_grants_kind_check CHECK (kind IN ('period','upgrade'))
+  CONSTRAINT subscription_grants_kind_check CHECK (kind IN ('month','upgrade')),
+  CONSTRAINT subscription_grants_credits_check CHECK (credits > 0),
+  CONSTRAINT subscription_grants_window_check CHECK (window_end > window_start)
 );
-CREATE INDEX IF NOT EXISTS subscription_grants_subscription_idx ON subscription_grants(subscription_id, window_start DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS subscription_grants_month_uidx ON subscription_grants(purchase_id, month_index) WHERE kind = 'month';
+CREATE INDEX IF NOT EXISTS subscription_grants_due_idx ON subscription_grants(window_start) WHERE granted_at IS NULL;
+CREATE INDEX IF NOT EXISTS subscription_grants_user_idx ON subscription_grants(user_id, window_start DESC);
 
-CREATE TABLE IF NOT EXISTS stripe_events (
-  id BIGSERIAL PRIMARY KEY,
-  event_id VARCHAR(128) UNIQUE NOT NULL,
-  type VARCHAR(64) NOT NULL,
-  object_id VARCHAR(128) NOT NULL DEFAULT '',
-  subscription_id BIGINT REFERENCES subscriptions(id),
-  result VARCHAR(16) NOT NULL DEFAULT 'pending',
-  error TEXT NOT NULL DEFAULT '',
-  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  processed_at TIMESTAMPTZ,
-  CONSTRAINT stripe_events_result_check CHECK (result IN ('pending','processed','ignored','failed'))
-);
-CREATE INDEX IF NOT EXISTS stripe_events_subscription_idx ON stripe_events(subscription_id, id DESC);
-
-ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_customer_id VARCHAR(64);
-CREATE UNIQUE INDEX IF NOT EXISTS users_stripe_customer_uidx ON users(stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;
+-- 套餐的购买和升级复用现有订单
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS order_type VARCHAR(16) NOT NULL DEFAULT 'recharge';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS subscription_plan_id BIGINT REFERENCES subscription_plans(id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS plan_term VARCHAR(8);
+-- 升级的目标购买和起始月份；plan_monthly_credits 为下单时记录的每月算力：购买为套餐每月算力，升级为每月补发的差额
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS subscription_purchase_id BIGINT REFERENCES subscription_purchases(id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS plan_from_month INT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS plan_monthly_credits NUMERIC(18,6);
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_order_type_check;
+ALTER TABLE orders ADD CONSTRAINT orders_order_type_check CHECK (order_type IN ('recharge','plan','plan_upgrade'));

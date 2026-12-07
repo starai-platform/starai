@@ -117,7 +117,7 @@ func main() {
 	startExpiredWorksCleaner(ctx, worksSvc, storageClient)
 	agentSvc := service.NewAgentService(pool, billingSvc, qClient, storageClient)
 	startBillingReconciler(ctx, opsSvc, billingSvc, agentSvc)
-	startSubscriptionReconciler(ctx, subscriptionSvc)
+	startPlanScheduler(ctx, subscriptionSvc)
 	if count, syncErr := contentI18nSvc.SyncCatalog(ctx, modelSvc, agentSvc); syncErr != nil {
 		log.Printf("warning: dynamic content translation catalog sync failed: %v", syncErr)
 	} else {
@@ -235,19 +235,22 @@ func startExpiredWorksCleaner(ctx context.Context, worksSvc *service.WorksServic
 	}()
 }
 
-// startSubscriptionReconciler grants due monthly windows of yearly subscriptions, repairs
-// grants missed because a webhook never arrived, and expires abandoned checkouts.
-func startSubscriptionReconciler(ctx context.Context, subscriptionSvc *service.SubscriptionService) {
+// startPlanScheduler grants the monthly credits of plan purchases whose month has started
+// and sends the reminders for plans that end within 3 days. It runs every 5 minutes;
+// grants and reminders are idempotent, so several API instances can run it.
+func startPlanScheduler(ctx context.Context, subscriptionSvc *service.SubscriptionService) {
 	run := func() {
-		if n, err := subscriptionSvc.ReconcileSubscriptions(ctx); err != nil {
-			log.Printf("subscription reconciliation failed: %v", err)
-		} else if n > 0 {
-			log.Printf("subscription reconciliation checked=%d", n)
+		granted, reminded, err := subscriptionSvc.RunScheduled(ctx)
+		if err != nil {
+			log.Printf("plan scheduler failed: %v", err)
+		}
+		if granted > 0 || reminded > 0 {
+			log.Printf("plan scheduler granted=%d reminded=%d", granted, reminded)
 		}
 	}
 	go func() {
 		run()
-		ticker := time.NewTicker(time.Hour)
+		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {

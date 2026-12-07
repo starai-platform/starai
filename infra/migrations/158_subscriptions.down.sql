@@ -1,7 +1,10 @@
-DROP INDEX IF EXISTS users_stripe_customer_uidx;
-ALTER TABLE users DROP COLUMN IF EXISTS stripe_customer_id;
-DROP TABLE IF EXISTS stripe_events;
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_order_type_check;
+ALTER TABLE orders DROP COLUMN IF EXISTS plan_monthly_credits;
+ALTER TABLE orders DROP COLUMN IF EXISTS plan_from_month;
+ALTER TABLE orders DROP COLUMN IF EXISTS subscription_purchase_id;
+ALTER TABLE orders DROP COLUMN IF EXISTS plan_term;
+ALTER TABLE orders DROP COLUMN IF EXISTS subscription_plan_id;
+ALTER TABLE orders DROP COLUMN IF EXISTS order_type;
 DROP TABLE IF EXISTS subscription_grants;
-DROP TABLE IF EXISTS subscriptions;
-DROP TABLE IF EXISTS subscription_plan_prices;
+DROP TABLE IF EXISTS subscription_purchases;
 DROP TABLE IF EXISTS subscription_plans;

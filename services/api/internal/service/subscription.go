@@ -2,13 +2,12 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,705 +15,351 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starai/api/internal/billing"
+	"github.com/starai/api/internal/util"
 )
 
-// Subscription statuses mirrored from Stripe.
+// Monthly and annual plans (add-subscription-plans).
+//
+// Plans are bought through the existing one-time payment flow and never renew on their
+// own. A paid purchase covers 1 or 12 monthly windows and starts right away, or when the
+// user's last purchase ends (purchases queue up). Each window's credits are granted to the
+// ledger when the window starts (the first window right after payment) and expire when it
+// ends. An upgrade switches the current purchase to a higher plan at once: the current
+// window gets the credit difference and the purchase's remaining windows use the new plan.
+
 const (
-	SubIncomplete = "incomplete"
-	SubActive     = "active"
-	SubSuspended  = "suspended"
-	SubCanceled   = "canceled"
-	SubExpired    = "expired"
+	PlanTermMonth = "month"
+	PlanTermYear  = "year"
+
+	OrderTypeRecharge    = "recharge"
+	OrderTypePlan        = "plan"
+	OrderTypePlanUpgrade = "plan_upgrade"
+
+	PurchaseActive = "active"
+	PurchaseQueued = "queued"
+	PurchaseEnded  = "ended"
+
+	// Notification types; the web client shows localized titles for them.
+	NotificationPlanExpiring  = "plan_expiring"
+	NotificationPlanPurchased = "plan_purchased"
+	NotificationPlanUpgraded  = "plan_upgraded"
+
+	planReminderLead = 72 * time.Hour
+	planGrantBatch   = 500
 )
 
 var (
-	ErrSubscriptionExists   = errors.New("你已有订阅，请前往「我的订阅」升级或变更套餐")
-	ErrNoSubscription       = errors.New("当前没有订阅")
-	ErrPlanUnavailable      = errors.New("套餐不存在或已下架")
-	ErrCurrencyLocked       = errors.New("你的账户已使用其他币种付款，只能选择该币种")
-	ErrUpgradePaymentFailed = errors.New("补差价扣款未成功，套餐未变更")
-	ErrSubscriptionNotReady = errors.New("订阅当前状态不支持此操作")
+	ErrPlanNotFound        = errors.New("套餐不存在或已下架")
+	ErrPlanTermUnavailable = errors.New("该套餐不提供年付")
+	ErrPlanTermInvalid     = errors.New("购买时长只能是月付或年付")
+	ErrNoCurrentPlan       = errors.New("当前没有生效中的套餐，请直接购买")
+	ErrUpgradeNotHigher    = errors.New("只能升级到更高档位的套餐；换低档套餐请直接购买，从当前套餐到期后开始生效")
+	ErrUpgradeNoAnnual     = errors.New("目标套餐不提供年付，年付套餐不能升级到该套餐")
+	ErrUpgradeNoGain       = errors.New("目标套餐的价格或每月算力不高于当前套餐，无法升级")
+	ErrPlanServiceDisabled = errors.New("套餐服务未启用")
 )
 
-const checkoutLifetime = 30 * time.Minute
+var planCodePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// SubscriptionService manages subscription plans and the subscription lifecycle. Stripe
-// is the source of truth for billing; credits are granted through the ledger only when
-// an invoice is paid, so every path is idempotent per grant key.
+// planQuerier is implemented by both the pool and a transaction.
+type planQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
 type SubscriptionService struct {
 	db      *pgxpool.Pool
 	billing *billing.Service
 	payment *PaymentService
-	stripe  StripeBilling
+	// siteURL (BASE_URL) is preferred for payment return URLs.
 	siteURL string
 	now     func() time.Time
 }
 
 func NewSubscriptionService(db *pgxpool.Pool, billingSvc *billing.Service, payment *PaymentService, siteURL string) *SubscriptionService {
-	return &SubscriptionService{
+	s := &SubscriptionService{
 		db: db, billing: billingSvc, payment: payment,
-		stripe:  stripeHTTP{payment: payment},
-		siteURL: strings.TrimRight(siteURL, "/"),
+		siteURL: strings.TrimRight(strings.TrimSpace(siteURL), "/"),
 		now:     time.Now,
 	}
+	if payment != nil {
+		// Paid plan orders are completed by the payment service inside its transaction.
+		payment.plans = s
+	}
+	return s
 }
 
 // ---------------------------------------------------------------------------
 // Plans
 // ---------------------------------------------------------------------------
 
-type PlanPriceDTO struct {
-	Currency      string  `json:"currency"`
-	StripePriceID string  `json:"stripe_price_id,omitempty"`
-	UnitAmount    float64 `json:"unit_amount"`
-	TaxBehavior   string  `json:"tax_behavior,omitempty"`
-}
-
+// PlanDTO is a plan with prices in the platform payment currency.
 type PlanDTO struct {
-	ID             int64          `json:"-"`
-	Code           string         `json:"code"`
-	Name           string         `json:"name"`
-	Description    string         `json:"description"`
-	TierRank       int            `json:"tier_rank"`
-	Interval       string         `json:"interval"`
-	MonthlyCredits float64        `json:"monthly_credits"`
-	IsEnabled      bool           `json:"is_enabled"`
-	SortOrder      int            `json:"sort_order"`
-	Prices         []PlanPriceDTO `json:"prices"`
-}
-
-func (p PlanDTO) price(currency string) (PlanPriceDTO, bool) {
-	for _, price := range p.Prices {
-		if price.Currency == currency {
-			return price, true
-		}
-	}
-	return PlanPriceDTO{}, false
+	ID             int64    `json:"-"`
+	Code           string   `json:"code"`
+	Name           string   `json:"name"`
+	Description    string   `json:"description"`
+	TierRank       int      `json:"tier_rank"`
+	MonthlyCredits float64  `json:"monthly_credits"`
+	MonthlyPrice   float64  `json:"monthly_price"`
+	AnnualPrice    *float64 `json:"annual_price"`
+	// AnnualSavingPercent compares the annual price with 12 monthly purchases.
+	AnnualSavingPercent int       `json:"annual_saving_percent"`
+	IsEnabled           bool      `json:"is_enabled"`
+	SortOrder           int       `json:"sort_order"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 type PlanInput struct {
-	Code           string            `json:"code"`
-	Name           string            `json:"name"`
-	Description    string            `json:"description"`
-	TierRank       int               `json:"tier_rank"`
-	Interval       string            `json:"interval"`
-	MonthlyCredits float64           `json:"monthly_credits"`
-	IsEnabled      bool              `json:"is_enabled"`
-	SortOrder      int               `json:"sort_order"`
-	StripePrices   map[string]string `json:"stripe_prices"`
+	Code           string   `json:"code"`
+	Name           string   `json:"name"`
+	Description    string   `json:"description"`
+	TierRank       int      `json:"tier_rank"`
+	MonthlyCredits float64  `json:"monthly_credits"`
+	MonthlyPrice   float64  `json:"monthly_price"`
+	AnnualPrice    *float64 `json:"annual_price"`
+	IsEnabled      bool     `json:"is_enabled"`
+	SortOrder      int      `json:"sort_order"`
 }
 
-func (s *SubscriptionService) ListPlans(ctx context.Context, includeDisabled bool, includeStripeIDs bool) ([]PlanDTO, error) {
-	query := `SELECT id, code, name, description, tier_rank, billing_interval, monthly_credits::float8, is_enabled, sort_order
-		FROM subscription_plans`
-	if !includeDisabled {
-		query += ` WHERE is_enabled`
+func (p PlanDTO) termPrice(term string) (float64, bool) {
+	switch term {
+	case PlanTermMonth:
+		return p.MonthlyPrice, true
+	case PlanTermYear:
+		if p.AnnualPrice != nil {
+			return *p.AnnualPrice, true
+		}
 	}
-	query += ` ORDER BY sort_order, tier_rank, id`
-	rows, err := s.db.Query(ctx, query)
+	return 0, false
+}
+
+func termMonths(term string) (int, bool) {
+	switch term {
+	case PlanTermMonth:
+		return 1, true
+	case PlanTermYear:
+		return 12, true
+	}
+	return 0, false
+}
+
+func annualSavingPercent(monthly float64, annual *float64) int {
+	if annual == nil || monthly <= 0 {
+		return 0
+	}
+	full := monthly * 12
+	if *annual >= full {
+		return 0
+	}
+	return int(math.Round((full - *annual) / full * 100))
+}
+
+const planColumns = `id, code, name, description, tier_rank, monthly_credits::float8, monthly_price::float8,
+	annual_price::float8, is_enabled, sort_order, updated_at`
+
+func scanPlan(row pgx.Row) (PlanDTO, error) {
+	var p PlanDTO
+	err := row.Scan(&p.ID, &p.Code, &p.Name, &p.Description, &p.TierRank, &p.MonthlyCredits, &p.MonthlyPrice,
+		&p.AnnualPrice, &p.IsEnabled, &p.SortOrder, &p.UpdatedAt)
+	p.AnnualSavingPercent = annualSavingPercent(p.MonthlyPrice, p.AnnualPrice)
+	return p, err
+}
+
+// ListPlans returns plans ordered for display; disabled plans only when asked.
+func (s *SubscriptionService) ListPlans(ctx context.Context, includeDisabled bool) ([]PlanDTO, error) {
+	where := " WHERE is_enabled"
+	if includeDisabled {
+		where = ""
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+planColumns+` FROM subscription_plans`+where+` ORDER BY sort_order, tier_rank, id`)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	plans := []PlanDTO{}
-	index := map[int64]int{}
 	for rows.Next() {
-		var p PlanDTO
-		if err := rows.Scan(&p.ID, &p.Code, &p.Name, &p.Description, &p.TierRank, &p.Interval, &p.MonthlyCredits, &p.IsEnabled, &p.SortOrder); err != nil {
-			rows.Close()
+		p, err := scanPlan(rows)
+		if err != nil {
 			return nil, err
 		}
-		p.Prices = []PlanPriceDTO{}
-		index[p.ID] = len(plans)
 		plans = append(plans, p)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	priceRows, err := s.db.Query(ctx, `SELECT plan_id, currency, stripe_price_id, unit_amount::float8, tax_behavior FROM subscription_plan_prices WHERE is_current ORDER BY currency`)
-	if err != nil {
-		return nil, err
-	}
-	defer priceRows.Close()
-	for priceRows.Next() {
-		var planID int64
-		var price PlanPriceDTO
-		if err := priceRows.Scan(&planID, &price.Currency, &price.StripePriceID, &price.UnitAmount, &price.TaxBehavior); err != nil {
-			return nil, err
-		}
-		if i, ok := index[planID]; ok {
-			if !includeStripeIDs {
-				price.StripePriceID = ""
-			}
-			plans[i].Prices = append(plans[i].Prices, price)
-		}
-	}
-	return plans, priceRows.Err()
+	return plans, rows.Err()
 }
 
-func (s *SubscriptionService) planByID(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, id int64) (PlanDTO, error) {
-	var p PlanDTO
-	err := q.QueryRow(ctx, `SELECT id, code, name, description, tier_rank, billing_interval, monthly_credits::float8, is_enabled, sort_order
-		FROM subscription_plans WHERE id=$1`, id).
-		Scan(&p.ID, &p.Code, &p.Name, &p.Description, &p.TierRank, &p.Interval, &p.MonthlyCredits, &p.IsEnabled, &p.SortOrder)
-	if err != nil {
-		return p, err
+// planByCode returns an enabled plan.
+func (s *SubscriptionService) planByCode(ctx context.Context, q planQuerier, code string) (PlanDTO, error) {
+	p, err := scanPlan(q.QueryRow(ctx, `SELECT `+planColumns+` FROM subscription_plans WHERE code=$1`, strings.TrimSpace(code)))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !p.IsEnabled) {
+		return PlanDTO{}, ErrPlanNotFound
 	}
-	return p, s.loadPrices(ctx, q, &p)
+	return p, err
 }
 
-func (s *SubscriptionService) planByCode(ctx context.Context, code string) (PlanDTO, error) {
-	var id int64
-	if err := s.db.QueryRow(ctx, `SELECT id FROM subscription_plans WHERE code=$1`, strings.TrimSpace(code)).Scan(&id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return PlanDTO{}, ErrPlanUnavailable
-		}
-		return PlanDTO{}, err
-	}
-	return s.planByID(ctx, s.db, id)
+func (s *SubscriptionService) planByID(ctx context.Context, q planQuerier, id int64) (PlanDTO, error) {
+	return scanPlan(q.QueryRow(ctx, `SELECT `+planColumns+` FROM subscription_plans WHERE id=$1`, id))
 }
 
-func (s *SubscriptionService) planByPrice(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, priceID string) (PlanDTO, error) {
-	var id int64
-	if err := q.QueryRow(ctx, `SELECT plan_id FROM subscription_plan_prices WHERE stripe_price_id=$1`, priceID).Scan(&id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return PlanDTO{}, fmt.Errorf("Stripe 价格 %s 未关联任何套餐", priceID)
-		}
-		return PlanDTO{}, err
-	}
-	return s.planByID(ctx, q, id)
+func finitePositive(v float64) bool {
+	return v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v)
 }
 
-func (s *SubscriptionService) loadPrices(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, p *PlanDTO) error {
-	var raw []byte
-	if err := q.QueryRow(ctx, `
-		SELECT COALESCE(json_agg(json_build_object('currency',currency,'stripe_price_id',stripe_price_id,'unit_amount',unit_amount,'tax_behavior',tax_behavior) ORDER BY currency),'[]')
-		FROM subscription_plan_prices WHERE plan_id=$1 AND is_current`, p.ID).Scan(&raw); err != nil {
-		return err
-	}
-	p.Prices = []PlanPriceDTO{}
-	return json.Unmarshal(raw, &p.Prices)
-}
-
-// UpsertPlan creates or updates a plan. Each Stripe price is checked against Stripe:
-// it must exist, be active, be recurring with the plan's interval and match the currency.
-// Changing monthly credits only affects later grants.
+// UpsertPlan creates or updates a plan by code. Prices are in the platform payment
+// currency and must fit its smallest unit.
 func (s *SubscriptionService) UpsertPlan(ctx context.Context, in PlanInput) (PlanDTO, error) {
 	in.Code = strings.TrimSpace(in.Code)
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Code == "" || in.Name == "" {
-		return PlanDTO{}, errors.New("套餐编码和名称不能为空")
-	}
-	if in.Interval != "month" && in.Interval != "year" {
-		return PlanDTO{}, errors.New("计费周期只能是 month 或 year")
-	}
-	if !(in.MonthlyCredits > 0) || math.IsInf(in.MonthlyCredits, 0) {
+	switch {
+	case !planCodePattern.MatchString(in.Code):
+		return PlanDTO{}, errors.New("套餐编码只能包含字母、数字、短横线和下划线，最长 64 个字符")
+	case in.Name == "" || len([]rune(in.Name)) > 128:
+		return PlanDTO{}, errors.New("请填写套餐名称（最多 128 个字符）")
+	case !finitePositive(in.MonthlyCredits):
 		return PlanDTO{}, errors.New("每月算力必须大于 0")
+	case !finitePositive(in.MonthlyPrice):
+		return PlanDTO{}, errors.New("月付价格必须大于 0")
+	case in.AnnualPrice != nil && !finitePositive(*in.AnnualPrice):
+		return PlanDTO{}, errors.New("年付价格必须大于 0；不提供年付请留空")
 	}
-	type checkedPrice struct {
-		currency string
-		price    StripePrice
+	currency := s.currency(ctx)
+	if !fitsCurrency(in.MonthlyPrice, currency) || (in.AnnualPrice != nil && !fitsCurrency(*in.AnnualPrice, currency)) {
+		return PlanDTO{}, fmt.Errorf("价格的小数位数不符合当前支付币种 %s 的要求", currency)
 	}
-	var prices []checkedPrice
-	for currency, priceID := range in.StripePrices {
-		currency = strings.ToUpper(strings.TrimSpace(currency))
-		priceID = strings.TrimSpace(priceID)
-		if priceID == "" {
-			continue
-		}
-		if currency != "JPY" && currency != "USD" {
-			return PlanDTO{}, fmt.Errorf("不支持的币种 %s", currency)
-		}
-		price, err := s.stripe.GetPrice(ctx, priceID)
-		if err != nil {
-			return PlanDTO{}, fmt.Errorf("%s 价格校验失败：%w", currency, err)
-		}
-		switch {
-		case !price.Active:
-			return PlanDTO{}, fmt.Errorf("%s 价格 %s 已停用", currency, priceID)
-		case price.Type != "recurring" || price.Interval == "":
-			return PlanDTO{}, fmt.Errorf("%s 价格 %s 不是循环计费价格", currency, priceID)
-		case price.Currency != currency:
-			return PlanDTO{}, fmt.Errorf("%s 价格 %s 的币种是 %s", currency, priceID, price.Currency)
-		case price.Interval != in.Interval:
-			return PlanDTO{}, fmt.Errorf("%s 价格 %s 的计费周期是 %s，与套餐不一致", currency, priceID, price.Interval)
-		}
-		prices = append(prices, checkedPrice{currency: currency, price: price})
-	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return PlanDTO{}, err
-	}
-	defer tx.Rollback(ctx)
-	var id int64
-	err = tx.QueryRow(ctx, `
-		INSERT INTO subscription_plans (code, name, description, tier_rank, billing_interval, monthly_credits, is_enabled, sort_order)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+	return scanPlan(s.db.QueryRow(ctx, `
+		INSERT INTO subscription_plans (code, name, description, tier_rank, monthly_credits, monthly_price, annual_price, is_enabled, sort_order)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, tier_rank=EXCLUDED.tier_rank,
-		  billing_interval=EXCLUDED.billing_interval, monthly_credits=EXCLUDED.monthly_credits, is_enabled=EXCLUDED.is_enabled,
-		  sort_order=EXCLUDED.sort_order, updated_at=now()
-		RETURNING id`, in.Code, in.Name, strings.TrimSpace(in.Description), in.TierRank, in.Interval, in.MonthlyCredits, in.IsEnabled, in.SortOrder).Scan(&id)
-	if err != nil {
-		return PlanDTO{}, err
-	}
-	// A replaced or removed price stays as history (is_current=false): existing subscribers
-	// keep renewing on it and their invoices must still map to this plan.
-	keep := []string{}
-	for _, p := range prices {
-		amount, err := stripeMajorAmount(p.price.UnitAmount, p.currency)
-		if err != nil {
-			return PlanDTO{}, err
+		  monthly_credits=EXCLUDED.monthly_credits, monthly_price=EXCLUDED.monthly_price, annual_price=EXCLUDED.annual_price,
+		  is_enabled=EXCLUDED.is_enabled, sort_order=EXCLUDED.sort_order, updated_at=now()
+		RETURNING `+planColumns,
+		in.Code, in.Name, strings.TrimSpace(in.Description), in.TierRank, roundCredits(in.MonthlyCredits),
+		in.MonthlyPrice, in.AnnualPrice, in.IsEnabled, in.SortOrder))
+}
+
+// currency is the platform payment currency used for plan prices and orders.
+func (s *SubscriptionService) currency(ctx context.Context) string {
+	if s.payment != nil {
+		if cfg, err := s.payment.ProviderConfig(ctx); err == nil && normalizeCurrency(cfg.Currency) != "" {
+			return normalizeCurrency(cfg.Currency)
 		}
-		var owner int64
-		err = tx.QueryRow(ctx, `SELECT plan_id FROM subscription_plan_prices WHERE stripe_price_id=$1`, p.price.ID).Scan(&owner)
-		switch {
-		case err == nil && owner != id:
-			return PlanDTO{}, fmt.Errorf("Stripe 价格 %s 已被其他套餐使用", p.price.ID)
-		case err == nil:
-			if _, err = tx.Exec(ctx, `UPDATE subscription_plan_prices SET is_current=false, updated_at=now()
-				WHERE plan_id=$1 AND currency=$2 AND is_current AND stripe_price_id<>$3`, id, p.currency, p.price.ID); err != nil {
-				return PlanDTO{}, err
-			}
-			if _, err = tx.Exec(ctx, `UPDATE subscription_plan_prices SET is_current=true, currency=$2, unit_amount=$3, tax_behavior=$4, updated_at=now()
-				WHERE stripe_price_id=$1`, p.price.ID, p.currency, amount, p.price.TaxBehavior); err != nil {
-				return PlanDTO{}, err
-			}
-		case errors.Is(err, pgx.ErrNoRows):
-			if _, err = tx.Exec(ctx, `UPDATE subscription_plan_prices SET is_current=false, updated_at=now()
-				WHERE plan_id=$1 AND currency=$2 AND is_current`, id, p.currency); err != nil {
-				return PlanDTO{}, err
-			}
-			if _, err = tx.Exec(ctx, `INSERT INTO subscription_plan_prices (plan_id, currency, stripe_price_id, unit_amount, tax_behavior)
-				VALUES ($1,$2,$3,$4,$5)`, id, p.currency, p.price.ID, amount, p.price.TaxBehavior); err != nil {
-				return PlanDTO{}, err
-			}
-		default:
-			return PlanDTO{}, err
-		}
-		keep = append(keep, p.currency)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE subscription_plan_prices SET is_current=false, updated_at=now()
-		WHERE plan_id=$1 AND is_current AND NOT (currency = ANY($2))`, id, keep); err != nil {
-		return PlanDTO{}, err
-	}
-	plan, err := s.planByID(ctx, tx, id)
+	return "USD"
+}
+
+// roundToCurrency rounds an amount to the smallest unit of the currency (JPY: whole yen).
+func roundToCurrency(amount float64, currency string) float64 {
+	exponent, err := stripeCurrencyExponent(currency)
 	if err != nil {
-		return PlanDTO{}, err
+		exponent = 2
 	}
-	return plan, tx.Commit(ctx)
+	factor := math.Pow10(exponent)
+	return math.Round(amount*factor) / factor
+}
+
+func fitsCurrency(amount float64, currency string) bool {
+	_, err := providerAmountString(amount, currency)
+	return err == nil
 }
 
 // ---------------------------------------------------------------------------
-// Subscriptions: reading
+// Purchases and grants
 // ---------------------------------------------------------------------------
 
-type SubscriptionGrantDTO struct {
-	Kind        string    `json:"kind"`
-	Credits     float64   `json:"credits"`
-	PlanName    string    `json:"plan_name"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	CreatedAt   time.Time `json:"created_at"`
+type PlanPurchaseDTO struct {
+	ID           int64     `json:"-"`
+	PublicID     string    `json:"public_id"`
+	UserID       int64     `json:"-"`
+	PlanID       int64     `json:"-"`
+	PlanCode     string    `json:"plan_code"`
+	PlanName     string    `json:"plan_name"`
+	TierRank     int       `json:"tier_rank"`
+	Term         string    `json:"term"`
+	Months       int       `json:"months"`
+	OrderNo      string    `json:"order_no"`
+	Amount       float64   `json:"amount"`
+	Currency     string    `json:"currency"`
+	StartsAt     time.Time `json:"starts_at"`
+	EndsAt       time.Time `json:"ends_at"`
+	Status       string    `json:"status"`
+	CreatedAt    time.Time `json:"created_at"`
+	UserPublicID string    `json:"user_public_id,omitempty"`
+	Nickname     string    `json:"nickname,omitempty"`
 }
 
-type SubscriptionDTO struct {
-	ID                 int64                  `json:"-"`
-	UserID             int64                  `json:"-"`
-	PublicID           string                 `json:"public_id"`
-	Status             string                 `json:"status"`
-	Currency           string                 `json:"currency"`
-	Plan               PlanDTO                `json:"plan"`
-	PendingPlan        *PlanDTO               `json:"pending_plan,omitempty"`
-	CurrentPeriodStart *time.Time             `json:"current_period_start"`
-	CurrentPeriodEnd   *time.Time             `json:"current_period_end"`
-	CancelAtPeriodEnd  bool                   `json:"cancel_at_period_end"`
-	NextChargeAmount   *float64               `json:"next_charge_amount,omitempty"`
-	DisputeFlag        bool                   `json:"dispute_flag"`
-	DisputeNote        string                 `json:"dispute_note,omitempty"`
-	StripeCustomerID   string                 `json:"stripe_customer_id,omitempty"`
-	StripeSubscription string                 `json:"stripe_subscription_id,omitempty"`
-	CreatedAt          time.Time              `json:"created_at"`
-	EndedAt            *time.Time             `json:"ended_at,omitempty"`
-	Grants             []SubscriptionGrantDTO `json:"grants"`
-	UserPublicID       string                 `json:"user_public_id,omitempty"`
-	UserNickname       string                 `json:"user_nickname,omitempty"`
-
-	planID         int64
-	pendingPlanID  *int64
-	stripeSubID    string
-	stripeSchedule string
-	stripePriceID  string
+type PlanGrantDTO struct {
+	ID               int64      `json:"id"`
+	PurchasePublicID string     `json:"purchase_public_id"`
+	MonthIndex       int        `json:"month_index"`
+	Months           int        `json:"months"`
+	Kind             string     `json:"kind"`
+	PlanName         string     `json:"plan_name"`
+	Credits          float64    `json:"credits"`
+	WindowStart      time.Time  `json:"window_start"`
+	WindowEnd        time.Time  `json:"window_end"`
+	GrantedAt        *time.Time `json:"granted_at"`
+	OrderNo          string     `json:"order_no"`
 }
 
-const subscriptionColumns = `s.id, s.user_id, s.public_id, s.status, s.currency, s.plan_id, s.pending_plan_id,
-	s.current_period_start, s.current_period_end, s.cancel_at_period_end, s.dispute_flag, s.dispute_note,
-	s.stripe_customer_id, COALESCE(s.stripe_subscription_id,''), COALESCE(s.stripe_schedule_id,''), COALESCE(s.stripe_price_id,''), s.created_at, s.ended_at,
-	COALESCE(u.public_id,''), COALESCE(u.nickname,'')`
+const purchaseColumns = `p.id, p.public_id, p.user_id, p.plan_id, sp.code, sp.name, sp.tier_rank, p.term, p.months, p.order_no,
+	p.amount::float8, p.currency, p.starts_at, p.ends_at, p.created_at, u.public_id, COALESCE(u.nickname,'')`
 
-func scanSubscription(row pgx.Row) (SubscriptionDTO, error) {
-	var d SubscriptionDTO
-	err := row.Scan(&d.ID, &d.UserID, &d.PublicID, &d.Status, &d.Currency, &d.planID, &d.pendingPlanID,
-		&d.CurrentPeriodStart, &d.CurrentPeriodEnd, &d.CancelAtPeriodEnd, &d.DisputeFlag, &d.DisputeNote,
-		&d.StripeCustomerID, &d.stripeSubID, &d.stripeSchedule, &d.stripePriceID, &d.CreatedAt, &d.EndedAt, &d.UserPublicID, &d.UserNickname)
-	d.StripeSubscription = d.stripeSubID
-	return d, err
+const purchaseFrom = ` FROM subscription_purchases p
+	JOIN subscription_plans sp ON sp.id = p.plan_id
+	JOIN users u ON u.id = p.user_id`
+
+const grantColumns = `g.id, p.public_id, g.month_index, p.months, g.kind, sp.name, g.credits::float8,
+	g.window_start, g.window_end, g.granted_at, g.order_no`
+
+const grantFrom = ` FROM subscription_grants g
+	JOIN subscription_purchases p ON p.id = g.purchase_id
+	JOIN subscription_plans sp ON sp.id = g.plan_id`
+
+func purchaseStatus(start, end, now time.Time) string {
+	switch {
+	case start.After(now):
+		return PurchaseQueued
+	case !end.After(now):
+		return PurchaseEnded
+	}
+	return PurchaseActive
 }
 
-func (s *SubscriptionService) hydrate(ctx context.Context, d *SubscriptionDTO) error {
-	plan, err := s.planByID(ctx, s.db, d.planID)
-	if err != nil {
-		return err
-	}
-	d.Plan = plan
-	next := plan
-	if d.pendingPlanID != nil {
-		pending, err := s.planByID(ctx, s.db, *d.pendingPlanID)
-		if err != nil {
-			return err
-		}
-		d.PendingPlan = &pending
-		next = pending
-	}
-	if (d.Status == SubActive || d.Status == SubSuspended) && !d.CancelAtPeriodEnd {
-		// Without a pending change the renewal uses the price the subscription is on, which
-		// can be an older price after the plan was repriced.
-		var amount float64
-		found := false
-		if d.pendingPlanID == nil && d.stripePriceID != "" {
-			found = s.db.QueryRow(ctx, `SELECT unit_amount::float8 FROM subscription_plan_prices WHERE stripe_price_id=$1`, d.stripePriceID).Scan(&amount) == nil
-		}
-		if !found {
-			if price, ok := next.price(d.Currency); ok {
-				amount, found = price.UnitAmount, true
-			}
-		}
-		if found {
-			d.NextChargeAmount = &amount
-		}
-	}
-	rows, err := s.db.Query(ctx, `
-		SELECT g.kind, g.credits::float8, p.name, g.window_start, g.window_end, g.created_at
-		FROM subscription_grants g JOIN subscription_plans p ON p.id=g.plan_id
-		WHERE g.subscription_id=$1 ORDER BY g.window_start DESC, g.id DESC LIMIT 50`, d.ID)
-	if err != nil {
-		return err
-	}
+func scanPurchase(row pgx.Row, now time.Time) (PlanPurchaseDTO, error) {
+	var p PlanPurchaseDTO
+	err := row.Scan(&p.ID, &p.PublicID, &p.UserID, &p.PlanID, &p.PlanCode, &p.PlanName, &p.TierRank, &p.Term, &p.Months,
+		&p.OrderNo, &p.Amount, &p.Currency, &p.StartsAt, &p.EndsAt, &p.CreatedAt, &p.UserPublicID, &p.Nickname)
+	p.Status = purchaseStatus(p.StartsAt, p.EndsAt, now)
+	return p, err
+}
+
+func collectPurchases(rows pgx.Rows, now time.Time) ([]PlanPurchaseDTO, error) {
 	defer rows.Close()
-	d.Grants = []SubscriptionGrantDTO{}
+	items := []PlanPurchaseDTO{}
 	for rows.Next() {
-		var g SubscriptionGrantDTO
-		if err := rows.Scan(&g.Kind, &g.Credits, &g.PlanName, &g.WindowStart, &g.WindowEnd, &g.CreatedAt); err != nil {
-			return err
-		}
-		d.Grants = append(d.Grants, g)
-	}
-	return rows.Err()
-}
-
-func (s *SubscriptionService) openSubscription(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, userID int64, forUpdate bool) (SubscriptionDTO, error) {
-	query := `SELECT ` + subscriptionColumns + ` FROM subscriptions s JOIN users u ON u.id=s.user_id
-		WHERE s.user_id=$1 AND s.status IN ('incomplete','active','suspended','canceled')`
-	if forUpdate {
-		query += ` FOR UPDATE OF s`
-	}
-	d, err := scanSubscription(q.QueryRow(ctx, query, userID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return d, ErrNoSubscription
-	}
-	return d, err
-}
-
-// MySubscription returns the user's open subscription, or the most recent ended one.
-func (s *SubscriptionService) MySubscription(ctx context.Context, userID int64) (*SubscriptionDTO, error) {
-	d, err := scanSubscription(s.db.QueryRow(ctx, `SELECT `+subscriptionColumns+` FROM subscriptions s JOIN users u ON u.id=s.user_id
-		WHERE s.user_id=$1 AND s.status <> 'incomplete'
-		ORDER BY CASE WHEN s.status IN ('active','suspended','canceled') THEN 0 ELSE 1 END, s.id DESC LIMIT 1`, userID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := s.hydrate(ctx, &d); err != nil {
-		return nil, err
-	}
-	d.StripeCustomerID, d.StripeSubscription = "", ""
-	return &d, nil
-}
-
-// LockedCurrency returns the currency the user has already paid a subscription in, if any.
-// Stripe fixes a customer's currency after the first payment.
-func (s *SubscriptionService) LockedCurrency(ctx context.Context, userID int64) (string, error) {
-	var currency string
-	err := s.db.QueryRow(ctx, `
-		SELECT s.currency FROM subscriptions s
-		WHERE s.user_id=$1 AND EXISTS (SELECT 1 FROM subscription_grants g WHERE g.subscription_id=s.id)
-		ORDER BY s.id DESC LIMIT 1`, userID).Scan(&currency)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return currency, err
-}
-
-type PricingDTO struct {
-	Plans          []PlanDTO `json:"plans"`
-	LockedCurrency string    `json:"locked_currency"`
-	HasOpen        bool      `json:"has_open_subscription"`
-}
-
-func (s *SubscriptionService) Pricing(ctx context.Context, userID int64) (PricingDTO, error) {
-	plans, err := s.ListPlans(ctx, false, false)
-	if err != nil {
-		return PricingDTO{}, err
-	}
-	out := PricingDTO{Plans: plans}
-	if userID > 0 {
-		if out.LockedCurrency, err = s.LockedCurrency(ctx, userID); err != nil {
-			return out, err
-		}
-		if _, err := s.openSubscription(ctx, s.db, userID, false); err == nil {
-			out.HasOpen = true
-		} else if !errors.Is(err, ErrNoSubscription) {
-			return out, err
-		}
-	}
-	return out, nil
-}
-
-func (s *SubscriptionService) ListSubscriptions(ctx context.Context, status string, page, pageSize int) ([]SubscriptionDTO, int, error) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
-	where := `TRUE`
-	args := []any{}
-	if status != "" {
-		args = append(args, status)
-		where = `s.status=$1`
-	}
-	var total int
-	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM subscriptions s WHERE `+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	args = append(args, pageSize, (page-1)*pageSize)
-	rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT `+subscriptionColumns+` FROM subscriptions s JOIN users u ON u.id=s.user_id
-		WHERE %s ORDER BY s.id DESC LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args)), args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	var items []SubscriptionDTO
-	for rows.Next() {
-		d, err := scanSubscription(rows)
+		p, err := scanPurchase(rows, now)
 		if err != nil {
-			rows.Close()
-			return nil, 0, err
+			return nil, err
 		}
-		items = append(items, d)
+		items = append(items, p)
 	}
-	rows.Close()
-	for i := range items {
-		if err := s.hydrate(ctx, &items[i]); err != nil {
-			return nil, 0, err
-		}
-	}
-	if items == nil {
-		items = []SubscriptionDTO{}
-	}
-	return items, total, rows.Err()
+	return items, rows.Err()
 }
 
-type StripeEventDTO struct {
-	EventID     string     `json:"event_id"`
-	Type        string     `json:"type"`
-	Result      string     `json:"result"`
-	Error       string     `json:"error,omitempty"`
-	ReceivedAt  time.Time  `json:"received_at"`
-	ProcessedAt *time.Time `json:"processed_at,omitempty"`
-}
-
-func (s *SubscriptionService) AdminSubscription(ctx context.Context, publicID string) (*SubscriptionDTO, []StripeEventDTO, error) {
-	d, err := scanSubscription(s.db.QueryRow(ctx, `SELECT `+subscriptionColumns+` FROM subscriptions s JOIN users u ON u.id=s.user_id WHERE s.public_id=$1`, publicID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, ErrNoSubscription
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := s.hydrate(ctx, &d); err != nil {
-		return nil, nil, err
-	}
-	rows, err := s.db.Query(ctx, `SELECT event_id, type, result, error, received_at, processed_at FROM stripe_events
-		WHERE subscription_id=$1 ORDER BY id DESC LIMIT 100`, d.ID)
-	if err != nil {
-		return nil, nil, err
-	}
+func collectGrants(rows pgx.Rows) ([]PlanGrantDTO, error) {
 	defer rows.Close()
-	events := []StripeEventDTO{}
+	items := []PlanGrantDTO{}
 	for rows.Next() {
-		var e StripeEventDTO
-		if err := rows.Scan(&e.EventID, &e.Type, &e.Result, &e.Error, &e.ReceivedAt, &e.ProcessedAt); err != nil {
-			return nil, nil, err
+		var g PlanGrantDTO
+		if err := rows.Scan(&g.ID, &g.PurchasePublicID, &g.MonthIndex, &g.Months, &g.Kind, &g.PlanName, &g.Credits,
+			&g.WindowStart, &g.WindowEnd, &g.GrantedAt, &g.OrderNo); err != nil {
+			return nil, err
 		}
-		events = append(events, e)
+		items = append(items, g)
 	}
-	return &d, events, rows.Err()
+	return items, rows.Err()
 }
-
-// ---------------------------------------------------------------------------
-// Checkout
-// ---------------------------------------------------------------------------
-
-type CheckoutResult struct {
-	CheckoutURL string `json:"checkout_url"`
-	PublicID    string `json:"subscription_id"`
-}
-
-func newSubscriptionPublicID() string {
-	b := make([]byte, 10)
-	_, _ = rand.Read(b)
-	return "sub_" + hex.EncodeToString(b)
-}
-
-// expireStaleCheckouts closes checkouts the user abandoned, so they do not block a new one.
-func (s *SubscriptionService) expireStaleCheckouts(ctx context.Context, userID int64) error {
-	_, err := s.db.Exec(ctx, `
-		UPDATE subscriptions SET status='expired', ended_at=now(), updated_at=now()
-		WHERE status='incomplete' AND checkout_expires_at IS NOT NULL AND checkout_expires_at < $2
-		  AND ($1::bigint = 0 OR user_id=$1::bigint)`, userID, s.now())
-	return err
-}
-
-// returnBase is the site address used in Stripe return URLs: BASE_URL when configured,
-// otherwise the origin the request came from.
-func (s *SubscriptionService) returnBase(fallback string) (string, error) {
-	base := s.siteURL
-	if base == "" {
-		base = strings.TrimRight(strings.TrimSpace(fallback), "/")
-	}
-	if !validHTTPURL(base) {
-		return "", errors.New("站点地址未配置（BASE_URL），无法生成支付返回地址")
-	}
-	return base, nil
-}
-
-// StartCheckout creates the pending subscription and a Stripe Checkout session for it.
-// fallbackBase is used for return URLs when BASE_URL is not configured.
-func (s *SubscriptionService) StartCheckout(ctx context.Context, userID int64, planCode, currency, fallbackBase string) (*CheckoutResult, error) {
-	base, err := s.returnBase(fallbackBase)
-	if err != nil {
-		return nil, err
-	}
-	currency = strings.ToUpper(strings.TrimSpace(currency))
-	plan, err := s.planByCode(ctx, planCode)
-	if err != nil {
-		return nil, err
-	}
-	if !plan.IsEnabled {
-		return nil, ErrPlanUnavailable
-	}
-	if currency != "JPY" && currency != "USD" {
-		return nil, fmt.Errorf("不支持的币种 %s", currency)
-	}
-	price, ok := plan.price(currency)
-	if !ok {
-		return nil, fmt.Errorf("该套餐暂不支持 %s 支付", currency)
-	}
-	locked, err := s.LockedCurrency(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if locked != "" && locked != currency {
-		return nil, ErrCurrencyLocked
-	}
-	if err := s.expireStaleCheckouts(ctx, userID); err != nil {
-		return nil, err
-	}
-	if existing, err := s.openSubscription(ctx, s.db, userID, false); err == nil {
-		if existing.Status == SubIncomplete {
-			return nil, errors.New("你有一笔订阅正在结账中，请完成支付或稍后再试")
-		}
-		return nil, ErrSubscriptionExists
-	} else if !errors.Is(err, ErrNoSubscription) {
-		return nil, err
-	}
-	customerID, err := s.ensureCustomer(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	publicID := newSubscriptionPublicID()
-	expires := s.now().Add(checkoutLifetime)
-	var subID int64
-	err = s.db.QueryRow(ctx, `
-		INSERT INTO subscriptions (public_id, user_id, plan_id, currency, status, stripe_customer_id, checkout_expires_at)
-		VALUES ($1,$2,$3,$4,'incomplete',$5,$6) RETURNING id`, publicID, userID, plan.ID, currency, customerID, expires).Scan(&subID)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return nil, ErrSubscriptionExists
-		}
-		return nil, err
-	}
-	url, sessionID, err := s.stripe.CreateSubscriptionCheckout(ctx, StripeCheckoutInput{
-		CustomerID:     customerID,
-		PriceID:        price.StripePriceID,
-		ClientRef:      publicID,
-		SuccessURL:     base + "/app/subscription?checkout=success",
-		CancelURL:      base + "/app/plans?checkout=cancel",
-		ExpiresAt:      expires,
-		IdempotencyKey: "subscription-checkout-" + publicID,
-		Metadata:       map[string]string{"subscription_public_id": publicID},
-	})
-	if err != nil {
-		_, _ = s.db.Exec(ctx, `UPDATE subscriptions SET status='expired', ended_at=now(), updated_at=now() WHERE id=$1`, subID)
-		return nil, err
-	}
-	if _, err = s.db.Exec(ctx, `UPDATE subscriptions SET checkout_session_id=$1, updated_at=now() WHERE id=$2`, sessionID, subID); err != nil {
-		return nil, err
-	}
-	return &CheckoutResult{CheckoutURL: url, PublicID: publicID}, nil
-}
-
-func (s *SubscriptionService) ensureCustomer(ctx context.Context, userID int64) (string, error) {
-	var customerID, publicID, email string
-	if err := s.db.QueryRow(ctx, `SELECT COALESCE(u.stripe_customer_id,''), u.public_id,
-		  COALESCE((SELECT a.identifier FROM auth_identities a WHERE a.user_id=u.id AND a.provider='email' ORDER BY a.id LIMIT 1),'')
-		FROM users u WHERE u.id=$1`, userID).
-		Scan(&customerID, &publicID, &email); err != nil {
-		return "", err
-	}
-	if customerID != "" {
-		return customerID, nil
-	}
-	customerID, err := s.stripe.CreateCustomer(ctx, email, publicID)
-	if err != nil {
-		return "", err
-	}
-	tag, err := s.db.Exec(ctx, `UPDATE users SET stripe_customer_id=$1 WHERE id=$2 AND stripe_customer_id IS NULL`, customerID, userID)
-	if err != nil {
-		return "", err
-	}
-	if tag.RowsAffected() == 0 {
-		// A concurrent request stored a customer first; use that one.
-		if err := s.db.QueryRow(ctx, `SELECT stripe_customer_id FROM users WHERE id=$1`, userID).Scan(&customerID); err != nil {
-			return "", err
-		}
-	}
-	return customerID, nil
-}
-
-// ---------------------------------------------------------------------------
-// Grants
-// ---------------------------------------------------------------------------
 
 // addMonthsClamped adds months to t, keeping the day of month of anchor and using the
 // last day of the month when that day does not exist (Jan 31 + 1 month = Feb 28/29).
@@ -728,740 +373,762 @@ func addMonthsClamped(anchor time.Time, months int) time.Time {
 	return time.Date(first.Year(), first.Month(), d, anchor.Hour(), anchor.Minute(), anchor.Second(), anchor.Nanosecond(), anchor.Location())
 }
 
-// monthlyWindow returns the k-th (1-based) monthly window of a period starting at start.
-func monthlyWindow(start, periodEnd time.Time, k int) (time.Time, time.Time) {
-	from := addMonthsClamped(start, k-1)
-	to := addMonthsClamped(start, k)
-	if !periodEnd.IsZero() && to.After(periodEnd) {
-		to = periodEnd
-	}
-	return from, to
+// CurrentPlanDTO is the month window that covers now.
+type CurrentPlanDTO struct {
+	Purchase    PlanPurchaseDTO `json:"purchase"`
+	Plan        PlanDTO         `json:"plan"`
+	MonthIndex  int             `json:"month_index"`
+	WindowStart time.Time       `json:"window_start"`
+	WindowEnd   time.Time       `json:"window_end"`
+	// Credits for this month, including upgrade top-ups.
+	Credits float64 `json:"credits"`
 }
 
-func (s *SubscriptionService) grantTx(ctx context.Context, tx pgx.Tx, sub SubscriptionDTO, plan PlanDTO, kind, key, invoiceID string, credits float64, from, to time.Time) (bool, error) {
-	if credits <= 0 {
-		return false, nil
+func (s *SubscriptionService) currentWindow(ctx context.Context, q planQuerier, userID int64, now time.Time) (*CurrentPlanDTO, error) {
+	var cur CurrentPlanDTO
+	var purchaseID int64
+	var monthCredits float64
+	err := q.QueryRow(ctx, `
+		SELECT purchase_id, month_index, window_start, window_end, credits::float8
+		FROM subscription_grants
+		WHERE user_id=$1 AND kind='month' AND window_start <= $2 AND window_end > $2
+		ORDER BY window_start DESC, id DESC LIMIT 1`, userID, now,
+	).Scan(&purchaseID, &cur.MonthIndex, &cur.WindowStart, &cur.WindowEnd, &monthCredits)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM subscription_grants WHERE grant_key=$1)`, key).Scan(&exists); err != nil || exists {
+	if err != nil {
+		return nil, err
+	}
+	var topUps float64
+	if err := q.QueryRow(ctx, `
+		SELECT COALESCE(SUM(credits),0)::float8 FROM subscription_grants
+		WHERE purchase_id=$1 AND month_index=$2 AND kind='upgrade'`, purchaseID, cur.MonthIndex).Scan(&topUps); err != nil {
+		return nil, err
+	}
+	cur.Credits = roundCredits(monthCredits + topUps)
+	if cur.Purchase, err = scanPurchase(q.QueryRow(ctx, `SELECT `+purchaseColumns+purchaseFrom+` WHERE p.id=$1`, purchaseID), now); err != nil {
+		return nil, err
+	}
+	if cur.Plan, err = s.planByID(ctx, q, cur.Purchase.PlanID); err != nil {
+		return nil, err
+	}
+	return &cur, nil
+}
+
+// ---------------------------------------------------------------------------
+// User view
+// ---------------------------------------------------------------------------
+
+// PurchasePreviewDTO is when a purchase made now would start and end.
+type PurchasePreviewDTO struct {
+	StartsAt    time.Time `json:"starts_at"`
+	MonthEndsAt time.Time `json:"month_ends_at"`
+	YearEndsAt  time.Time `json:"year_ends_at"`
+	// Extends is true when the purchase would start after the user's current plans.
+	Extends bool `json:"extends"`
+}
+
+type UpgradeQuoteDTO struct {
+	PlanCode        string    `json:"plan_code"`
+	PlanName        string    `json:"plan_name"`
+	Term            string    `json:"term"`
+	Amount          float64   `json:"amount"`
+	Currency        string    `json:"currency"`
+	RemainingMonths int       `json:"remaining_months"`
+	CreditsNow      float64   `json:"credits_now"`
+	MonthlyCredits  float64   `json:"monthly_credits"`
+	WindowEnd       time.Time `json:"window_end"`
+	PurchaseEndsAt  time.Time `json:"purchase_ends_at"`
+	Available       bool      `json:"available"`
+	Reason          string    `json:"reason,omitempty"`
+	// ReasonCode lets the client show the reason in the user's language:
+	// no_annual, no_gain, not_higher or unavailable.
+	ReasonCode string `json:"reason_code,omitempty"`
+
+	purchaseID int64
+	fromMonth  int
+	planID     int64
+}
+
+type MyPlanDTO struct {
+	Currency         string             `json:"currency"`
+	Plans            []PlanDTO          `json:"plans"`
+	Current          *CurrentPlanDTO    `json:"current"`
+	MembershipEndsAt *time.Time         `json:"membership_ends_at"`
+	Queued           []PlanPurchaseDTO  `json:"queued"`
+	Purchases        []PlanPurchaseDTO  `json:"purchases"`
+	Upcoming         []PlanGrantDTO     `json:"upcoming"`
+	Grants           []PlanGrantDTO     `json:"grants"`
+	Preview          PurchasePreviewDTO `json:"preview"`
+	Upgrades         []UpgradeQuoteDTO  `json:"upgrades"`
+}
+
+// previewFrom returns when a purchase made now would run. Months are counted in UTC.
+func previewFrom(lastEnd *time.Time, now time.Time) PurchasePreviewDTO {
+	start, extends := now.UTC(), false
+	if lastEnd != nil && lastEnd.After(now) {
+		start, extends = lastEnd.UTC(), true
+	}
+	return PurchasePreviewDTO{StartsAt: start, MonthEndsAt: addMonthsClamped(start, 1), YearEndsAt: addMonthsClamped(start, 12), Extends: extends}
+}
+
+// quoteUpgrade prices an upgrade of the current purchase to target:
+// (target price - current plan price) * remaining months / purchase months, using the
+// monthly or annual price of the purchase's term, rounded to the currency's smallest unit.
+// The credit difference is what the current month gets right away.
+func quoteUpgrade(cur *CurrentPlanDTO, target PlanDTO, currency string) (UpgradeQuoteDTO, error) {
+	q := UpgradeQuoteDTO{
+		PlanCode: target.Code, PlanName: target.Name, Term: cur.Purchase.Term, Currency: currency,
+		RemainingMonths: cur.Purchase.Months - cur.MonthIndex + 1, MonthlyCredits: target.MonthlyCredits,
+		WindowEnd: cur.WindowEnd, PurchaseEndsAt: cur.Purchase.EndsAt,
+		purchaseID: cur.Purchase.ID, fromMonth: cur.MonthIndex, planID: target.ID,
+	}
+	if !target.IsEnabled {
+		return q, ErrPlanNotFound
+	}
+	if target.TierRank <= cur.Plan.TierRank {
+		return q, ErrUpgradeNotHigher
+	}
+	targetPrice, ok := target.termPrice(cur.Purchase.Term)
+	if !ok {
+		return q, ErrUpgradeNoAnnual
+	}
+	basePrice, ok := cur.Plan.termPrice(cur.Purchase.Term)
+	if !ok {
+		// The current plan no longer has a price for this term: use what was paid.
+		basePrice = cur.Purchase.Amount
+	}
+	q.Amount = roundToCurrency((targetPrice-basePrice)*float64(q.RemainingMonths)/float64(cur.Purchase.Months), currency)
+	q.CreditsNow = roundCredits(target.MonthlyCredits - cur.Credits)
+	if q.Amount <= 0 || q.CreditsNow <= 0 {
+		return q, ErrUpgradeNoGain
+	}
+	q.Available = true
+	return q, nil
+}
+
+func upgradeReasonCode(err error) string {
+	switch {
+	case errors.Is(err, ErrUpgradeNoAnnual):
+		return "no_annual"
+	case errors.Is(err, ErrUpgradeNoGain):
+		return "no_gain"
+	case errors.Is(err, ErrUpgradeNotHigher):
+		return "not_higher"
+	}
+	return "unavailable"
+}
+
+// MyPlan returns everything the "my plan" and plans pages show for a user.
+func (s *SubscriptionService) MyPlan(ctx context.Context, userID int64) (*MyPlanDTO, error) {
+	now := s.now()
+	out := &MyPlanDTO{
+		Currency: s.currency(ctx), Queued: []PlanPurchaseDTO{}, Upgrades: []UpgradeQuoteDTO{},
+	}
+	var err error
+	if out.Plans, err = s.ListPlans(ctx, false); err != nil {
+		return nil, err
+	}
+	if out.Current, err = s.currentWindow(ctx, s.db, userID, now); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+purchaseColumns+purchaseFrom+`
+		WHERE p.user_id=$1 ORDER BY p.starts_at DESC, p.id DESC LIMIT 24`, userID)
+	if err != nil {
+		return nil, err
+	}
+	if out.Purchases, err = collectPurchases(rows, now); err != nil {
+		return nil, err
+	}
+	for i := len(out.Purchases) - 1; i >= 0; i-- {
+		out.Purchases[i].UserPublicID, out.Purchases[i].Nickname = "", ""
+		if out.Purchases[i].Status == PurchaseQueued {
+			out.Queued = append(out.Queued, out.Purchases[i])
+		}
+	}
+	if out.Current != nil {
+		out.Current.Purchase.UserPublicID, out.Current.Purchase.Nickname = "", ""
+	}
+	if err := s.db.QueryRow(ctx, `SELECT MAX(ends_at) FROM subscription_purchases WHERE user_id=$1 AND ends_at > $2`,
+		userID, now).Scan(&out.MembershipEndsAt); err != nil {
+		return nil, err
+	}
+	out.Preview = previewFrom(out.MembershipEndsAt, now)
+	if rows, err = s.db.Query(ctx, `SELECT `+grantColumns+grantFrom+`
+		WHERE g.user_id=$1 AND g.granted_at IS NULL ORDER BY g.window_start, g.id LIMIT 12`, userID); err != nil {
+		return nil, err
+	}
+	if out.Upcoming, err = collectGrants(rows); err != nil {
+		return nil, err
+	}
+	if rows, err = s.db.Query(ctx, `SELECT `+grantColumns+grantFrom+`
+		WHERE g.user_id=$1 AND g.granted_at IS NOT NULL ORDER BY g.granted_at DESC, g.id DESC LIMIT 24`, userID); err != nil {
+		return nil, err
+	}
+	if out.Grants, err = collectGrants(rows); err != nil {
+		return nil, err
+	}
+	if out.Current != nil {
+		for _, plan := range out.Plans {
+			if plan.TierRank <= out.Current.Plan.TierRank {
+				continue
+			}
+			q, err := quoteUpgrade(out.Current, plan, out.Currency)
+			if err != nil {
+				q.Reason, q.ReasonCode = err.Error(), upgradeReasonCode(err)
+			}
+			out.Upgrades = append(out.Upgrades, q)
+		}
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+func (s *SubscriptionService) returnBase(siteBase string) string {
+	if s.siteURL != "" {
+		return s.siteURL
+	}
+	return strings.TrimRight(strings.TrimSpace(siteBase), "/")
+}
+
+func planProductName(name, term string) string {
+	if term == PlanTermYear {
+		return name + " (12 months)"
+	}
+	return name + " (1 month)"
+}
+
+// CreatePlanOrder creates a payment order for buying a plan. siteBase is used for the
+// payment return URLs when BASE_URL is not configured. With mock (development only) the
+// order is paid at once and the purchase takes effect immediately.
+func (s *SubscriptionService) CreatePlanOrder(ctx context.Context, userID int64, planCode, term string, mock bool, siteBase string) (*OrderDTO, error) {
+	spec, err := s.purchaseSpec(ctx, planCode, term, siteBase)
+	if err != nil {
+		return nil, err
+	}
+	return s.payment.createPlanOrder(ctx, userID, spec, mock)
+}
+
+// CreateUpgradeOrder creates a payment order that upgrades the user's current purchase.
+func (s *SubscriptionService) CreateUpgradeOrder(ctx context.Context, userID int64, planCode string, mock bool, siteBase string) (*OrderDTO, error) {
+	spec, err := s.upgradeSpec(ctx, userID, planCode, siteBase)
+	if err != nil {
+		return nil, err
+	}
+	return s.payment.createPlanOrder(ctx, userID, spec, mock)
+}
+
+func (s *SubscriptionService) purchaseSpec(ctx context.Context, planCode, term, siteBase string) (planOrderSpec, error) {
+	plan, err := s.planByCode(ctx, s.db, planCode)
+	if err != nil {
+		return planOrderSpec{}, err
+	}
+	months, ok := termMonths(term)
+	if !ok {
+		return planOrderSpec{}, ErrPlanTermInvalid
+	}
+	price, ok := plan.termPrice(term)
+	if !ok {
+		return planOrderSpec{}, ErrPlanTermUnavailable
+	}
+	return planOrderSpec{
+		OrderType: OrderTypePlan, PlanID: plan.ID, PlanName: plan.Name, Term: term,
+		MonthlyCredits: plan.MonthlyCredits, TotalCredits: plan.MonthlyCredits * float64(months), Amount: price,
+		ProductName: planProductName(plan.Name, term), ReturnBase: s.returnBase(siteBase),
+	}, nil
+}
+
+func (s *SubscriptionService) upgradeSpec(ctx context.Context, userID int64, planCode, siteBase string) (planOrderSpec, error) {
+	target, err := s.planByCode(ctx, s.db, planCode)
+	if err != nil {
+		return planOrderSpec{}, err
+	}
+	cur, err := s.currentWindow(ctx, s.db, userID, s.now())
+	if err != nil {
+		return planOrderSpec{}, err
+	}
+	if cur == nil {
+		return planOrderSpec{}, ErrNoCurrentPlan
+	}
+	q, err := quoteUpgrade(cur, target, s.currency(ctx))
+	if err != nil {
+		return planOrderSpec{}, err
+	}
+	return planOrderSpec{
+		OrderType: OrderTypePlanUpgrade, PlanID: q.planID, PlanName: target.Name, Term: cur.Purchase.Term,
+		PurchaseID: q.purchaseID, FromMonth: q.fromMonth, MonthlyCredits: q.CreditsNow,
+		TotalCredits: q.CreditsNow * float64(q.RemainingMonths), Amount: q.Amount,
+		ProductName: "Upgrade to " + target.Name, ReturnBase: s.returnBase(siteBase),
+	}, nil
+}
+
+// paidPlanOrder is a plan order that has just been paid.
+type paidPlanOrder struct {
+	OrderNo        string
+	OrderType      string
+	UserID         int64
+	Amount         float64
+	Currency       string
+	PlanID         int64
+	Term           string
+	PurchaseID     int64
+	FromMonth      int
+	MonthlyCredits float64
+}
+
+// applyPaidOrderTx makes a paid plan order take effect inside the order's transaction and
+// returns the plan name.
+func (s *SubscriptionService) applyPaidOrderTx(ctx context.Context, tx pgx.Tx, o paidPlanOrder) (string, error) {
+	// One user's plan changes are serialized so that queued purchases never overlap.
+	if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, o.UserID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO wallets (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`, o.UserID); err != nil {
+		return "", err
+	}
+	switch o.OrderType {
+	case OrderTypePlan:
+		return s.applyPurchaseTx(ctx, tx, o)
+	case OrderTypePlanUpgrade:
+		return s.applyUpgradeTx(ctx, tx, o)
+	}
+	return "", fmt.Errorf("unknown plan order type %q", o.OrderType)
+}
+
+// applyPurchaseTx starts the purchase now or after the user's last purchase, creates its
+// monthly windows with the credits recorded on the order, and grants the first month.
+func (s *SubscriptionService) applyPurchaseTx(ctx context.Context, tx pgx.Tx, o paidPlanOrder) (string, error) {
+	plan, err := s.planByID(ctx, tx, o.PlanID)
+	if err != nil {
+		return "", err
+	}
+	months, ok := termMonths(o.Term)
+	if !ok {
+		return "", ErrPlanTermInvalid
+	}
+	credits := o.MonthlyCredits
+	if credits <= 0 {
+		credits = plan.MonthlyCredits
+	}
+	now := s.now()
+	var lastEnd *time.Time
+	if err := tx.QueryRow(ctx, `SELECT MAX(ends_at) FROM subscription_purchases WHERE user_id=$1`, o.UserID).Scan(&lastEnd); err != nil {
+		return "", err
+	}
+	start := previewFrom(lastEnd, now).StartsAt
+	var purchaseID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO subscription_purchases (public_id, user_id, plan_id, term, months, order_no, amount, currency, starts_at, ends_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+		util.NewPublicID("plp"), o.UserID, plan.ID, o.Term, months, o.OrderNo, o.Amount, o.Currency, start, addMonthsClamped(start, months),
+	).Scan(&purchaseID); err != nil {
+		return "", err
+	}
+	var firstID int64
+	for k := 1; k <= months; k++ {
+		var id int64
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO subscription_grants (purchase_id, user_id, month_index, kind, plan_id, credits, window_start, window_end, grant_key, order_no)
+			VALUES ($1,$2,$3,'month',$4,$5,$6,$7,$8,$9) RETURNING id`,
+			purchaseID, o.UserID, k, plan.ID, credits, addMonthsClamped(start, k-1), addMonthsClamped(start, k),
+			fmt.Sprintf("plan:%d:m%d", purchaseID, k), o.OrderNo,
+		).Scan(&id); err != nil {
+			return "", err
+		}
+		if k == 1 {
+			firstID = id
+		}
+	}
+	// The first month is granted right away, also when the purchase starts later.
+	if _, err := s.grantRowTx(ctx, tx, firstID, nil); err != nil {
+		return "", err
+	}
+	return plan.Name, nil
+}
+
+// applyUpgradeTx switches the purchase to the target plan from the month recorded on the
+// order: months already granted get the difference now, months still pending get it
+// added to their credits.
+func (s *SubscriptionService) applyUpgradeTx(ctx context.Context, tx pgx.Tx, o paidPlanOrder) (string, error) {
+	target, err := s.planByID(ctx, tx, o.PlanID)
+	if err != nil {
+		return "", err
+	}
+	if o.MonthlyCredits <= 0 || o.PurchaseID <= 0 || o.FromMonth <= 0 {
+		return "", errors.New("升级订单缺少升级信息")
+	}
+	var owner int64
+	if err := tx.QueryRow(ctx, `SELECT user_id FROM subscription_purchases WHERE id=$1 FOR UPDATE`, o.PurchaseID).Scan(&owner); err != nil {
+		return "", err
+	}
+	if owner != o.UserID {
+		return "", errors.New("升级订单与套餐购买不匹配")
+	}
+	type window struct {
+		id         int64
+		month      int
+		start, end time.Time
+		granted    bool
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id, month_index, window_start, window_end, granted_at IS NOT NULL
+		FROM subscription_grants WHERE purchase_id=$1 AND kind='month' ORDER BY month_index FOR UPDATE`, o.PurchaseID)
+	if err != nil {
+		return "", err
+	}
+	var windows []window
+	for rows.Next() {
+		var w window
+		if err := rows.Scan(&w.id, &w.month, &w.start, &w.end, &w.granted); err != nil {
+			rows.Close()
+			return "", err
+		}
+		windows = append(windows, w)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	now := s.now()
+	// A late payment can confirm after some upgraded months have ended. Their top-ups stay
+	// usable until the purchase's next open month ends, or for a month once it has ended.
+	var openEnd *time.Time
+	for _, w := range windows {
+		if w.end.After(now) {
+			end := w.end
+			openEnd = &end
+			break
+		}
+	}
+	for _, w := range windows {
+		if w.month < o.FromMonth {
+			continue
+		}
+		if !w.granted {
+			if _, err := tx.Exec(ctx, `UPDATE subscription_grants SET credits = credits + $2, plan_id = $3 WHERE id=$1`,
+				w.id, o.MonthlyCredits, target.ID); err != nil {
+				return "", err
+			}
+			continue
+		}
+		expiry := w.end
+		if !expiry.After(now) {
+			if openEnd != nil {
+				expiry = *openEnd
+			} else {
+				expiry = addMonthsClamped(now.UTC(), 1)
+			}
+		}
+		var id int64
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO subscription_grants (purchase_id, user_id, month_index, kind, plan_id, credits, window_start, window_end, grant_key, order_no)
+			VALUES ($1,$2,$3,'upgrade',$4,$5,$6,$7,$8,$9) RETURNING id`,
+			o.PurchaseID, o.UserID, w.month, target.ID, o.MonthlyCredits, w.start, w.end,
+			fmt.Sprintf("plan:%d:up:%s:m%d", o.PurchaseID, o.OrderNo, w.month), o.OrderNo,
+		).Scan(&id); err != nil {
+			return "", err
+		}
+		if _, err := s.grantRowTx(ctx, tx, id, &expiry); err != nil {
+			return "", err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE subscription_purchases SET plan_id=$2, updated_at=now() WHERE id=$1`, o.PurchaseID, target.ID); err != nil {
+		return "", err
+	}
+	return target.Name, nil
+}
+
+// grantRowTx credits one subscription_grants row to the ledger unless it was granted
+// before. expiresAt overrides the window end (late upgrade top-ups).
+func (s *SubscriptionService) grantRowTx(ctx context.Context, tx pgx.Tx, id int64, expiresAt *time.Time) (bool, error) {
+	var (
+		userID                           int64
+		month, months                    int
+		kind, key, planName, purchasePub string
+		credits                          float64
+		windowEnd                        time.Time
+		grantedAt                        *time.Time
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT g.user_id, g.month_index, p.months, g.kind, g.grant_key, sp.name, p.public_id, g.credits::float8, g.window_end, g.granted_at
+		FROM subscription_grants g
+		JOIN subscription_purchases p ON p.id = g.purchase_id
+		JOIN subscription_plans sp ON sp.id = g.plan_id
+		WHERE g.id=$1 FOR UPDATE OF g`, id,
+	).Scan(&userID, &month, &months, &kind, &key, &planName, &purchasePub, &credits, &windowEnd, &grantedAt)
+	if err != nil {
 		return false, err
 	}
-	txType, remark := "subscription_grant", "订阅算力发放："+plan.Name
-	if kind == "upgrade" {
-		txType, remark = "subscription_upgrade", "订阅升级补发："+plan.Name
+	if grantedAt != nil {
+		return false, nil
 	}
-	expires := to
+	now := s.now()
+	expiry := windowEnd
+	if expiresAt != nil {
+		expiry = *expiresAt
+	}
+	if !expiry.After(now) {
+		// The window ended before it could be granted (long downtime): keep the paid
+		// credits usable for a day instead of creating an already expired lot.
+		expiry = now.Add(24 * time.Hour)
+	}
+	txType, remark := "subscription_grant", fmt.Sprintf("包月套餐：%s 第 %d/%d 个月", planName, month, months)
+	if kind == "upgrade" {
+		txType, remark = "subscription_upgrade", fmt.Sprintf("套餐升级补发：%s 第 %d/%d 个月", planName, month, months)
+	}
 	res, err := billing.GrantTx(ctx, tx, billing.GrantInput{
-		UserID: sub.UserID, Amount: credits, Source: billing.SourceSubscription, ExpiresAt: &expires,
-		GrantKey: "sub:" + key, TxType: txType, RefType: "subscription", RefID: sub.PublicID, Remark: remark,
+		UserID: userID, Amount: credits, Source: billing.SourceSubscription, ExpiresAt: &expiry,
+		GrantKey: "sub:" + key, TxType: txType, RefType: "subscription", RefID: purchasePub, Remark: remark,
 	})
 	if err != nil {
 		return false, err
 	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO subscription_grants (subscription_id, grant_key, kind, plan_id, credits, window_start, window_end, invoice_id, lot_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, sub.ID, key, kind, plan.ID, credits, from, to, invoiceID, res.LotID)
-	return err == nil, err
+	if _, err := tx.Exec(ctx, `UPDATE subscription_grants SET granted_at=$2, lot_id=$3 WHERE id=$1`, id, now, res.LotID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ---------------------------------------------------------------------------
-// Syncing with Stripe
+// Scheduled work
 // ---------------------------------------------------------------------------
 
-// localForStripe finds the local subscription for a Stripe subscription, linking it by the
-// metadata set at checkout when the checkout event has not been processed yet.
-func (s *SubscriptionService) localForStripe(ctx context.Context, stripeSub StripeSubscription) (int64, error) {
-	var id int64
-	err := s.db.QueryRow(ctx, `SELECT id FROM subscriptions WHERE stripe_subscription_id=$1`, stripeSub.ID).Scan(&id)
+// RunScheduled grants the monthly credits that are due and sends expiry reminders.
+func (s *SubscriptionService) RunScheduled(ctx context.Context) (granted, reminded int, err error) {
+	granted, err = s.GrantDue(ctx)
+	sent, remindErr := s.SendExpiryReminders(ctx)
 	if err == nil {
-		return id, nil
+		err = remindErr
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
-	}
-	publicID := stripeSub.Metadata["subscription_public_id"]
-	if publicID == "" {
-		return 0, nil
-	}
-	err = s.db.QueryRow(ctx, `
-		UPDATE subscriptions SET stripe_subscription_id=$1, updated_at=now()
-		WHERE public_id=$2 AND (stripe_subscription_id IS NULL OR stripe_subscription_id=$1) RETURNING id`,
-		stripeSub.ID, publicID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
-	return id, err
+	return granted, sent, err
 }
 
-func (s *SubscriptionService) lockSubscription(ctx context.Context, tx pgx.Tx, id int64) (SubscriptionDTO, error) {
-	return scanSubscription(tx.QueryRow(ctx, `SELECT `+subscriptionColumns+` FROM subscriptions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 FOR UPDATE OF s`, id))
-}
-
-// applyStripeState copies periods, cancellation and status from Stripe. Paid invoices,
-// not this sync, move a subscription to active and grant credits.
-func (s *SubscriptionService) applyStripeState(ctx context.Context, tx pgx.Tx, local SubscriptionDTO, stripeSub StripeSubscription) (string, error) {
-	status := local.Status
-	switch stripeSub.Status {
-	case "active", "trialing":
-		if local.Status != SubIncomplete {
-			status = SubActive
-			if stripeSub.CancelAtPeriodEnd {
-				status = SubCanceled
+// GrantDue grants every pending month whose window has started. Each grant commits on
+// its own, so one failure does not hold back the others.
+func (s *SubscriptionService) GrantDue(ctx context.Context) (int, error) {
+	granted := 0
+	var firstErr error
+	for batch := 0; batch < 20; batch++ {
+		rows, err := s.db.Query(ctx, `
+			SELECT id FROM subscription_grants WHERE granted_at IS NULL AND window_start <= $1
+			ORDER BY window_start, id LIMIT $2`, s.now(), planGrantBatch)
+		if err != nil {
+			return granted, err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return granted, err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		progress := false
+		for _, id := range ids {
+			ok, err := s.grantOne(ctx, id)
+			if err != nil {
+				log.Printf("plan grant %d failed: %v", id, err)
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if ok {
+				granted++
+				progress = true
 			}
 		}
-	case "past_due", "unpaid", "paused":
-		if local.Status != SubIncomplete {
-			status = SubSuspended
+		if len(ids) < planGrantBatch || !progress {
+			break
 		}
-	case "canceled", "incomplete_expired":
-		status = SubExpired
 	}
-	_, err := tx.Exec(ctx, `
-		UPDATE subscriptions SET status=$1::varchar, current_period_start=$2, current_period_end=$3, cancel_at_period_end=$4,
-		  stripe_schedule_id=NULLIF($5::varchar,''), ended_at=CASE WHEN $1::varchar='expired' THEN COALESCE(ended_at, now()) ELSE ended_at END,
-		  pending_plan_id=CASE WHEN $5::varchar='' THEN NULL ELSE pending_plan_id END,
-		  stripe_price_id=COALESCE(NULLIF($7::varchar,''), stripe_price_id),
-		  updated_at=now()
-		WHERE id=$6`,
-		status, nullTime(stripeSub.CurrentPeriodStart), nullTime(stripeSub.CurrentPeriodEnd), stripeSub.CancelAtPeriodEnd,
-		stripeSub.ScheduleID, local.ID, stripeSub.PriceID)
-	return status, err
+	return granted, firstErr
 }
 
-func nullTime(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	return &t
-}
-
-// SyncStripeSubscription refreshes a subscription from Stripe, processes its latest paid
-// invoice, and voids the remaining credits when it has ended.
-func (s *SubscriptionService) SyncStripeSubscription(ctx context.Context, stripeSubID string) (int64, error) {
-	stripeSub, err := s.stripe.GetSubscription(ctx, stripeSubID)
-	if err != nil {
-		return 0, err
-	}
-	id, err := s.localForStripe(ctx, stripeSub)
-	if err != nil || id == 0 {
-		return 0, err
-	}
+func (s *SubscriptionService) grantOne(ctx context.Context, id int64) (bool, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return id, err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
-	local, err := s.lockSubscription(ctx, tx, id)
+	ok, err := s.grantRowTx(ctx, tx, id, nil)
 	if err != nil {
-		return id, err
+		return false, err
 	}
-	status, err := s.applyStripeState(ctx, tx, local, stripeSub)
-	if err != nil {
-		return id, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return id, err
-	}
-	if status == SubExpired {
-		return id, s.voidRemainingCredits(ctx, id)
-	}
-	if stripeSub.LatestInvoiceID != "" {
-		if _, err := s.processInvoice(ctx, stripeSub.LatestInvoiceID); err != nil {
-			return id, err
-		}
-	}
-	return id, s.grantDueMonthlyWindows(ctx, id)
+	return ok, tx.Commit(ctx)
 }
 
-func (s *SubscriptionService) voidRemainingCredits(ctx context.Context, subscriptionID int64) error {
+// SendExpiryReminders notifies users whose last purchase ends within 3 days. Each
+// purchase is reminded once; users with a queued purchase are not reminded.
+func (s *SubscriptionService) SendExpiryReminders(ctx context.Context) (int, error) {
+	now := s.now()
 	rows, err := s.db.Query(ctx, `
-		SELECT g.lot_id FROM subscription_grants g JOIN credit_lots l ON l.id=g.lot_id
-		WHERE g.subscription_id=$1 AND l.status='active'`, subscriptionID)
+		SELECT p.id FROM subscription_purchases p
+		WHERE p.reminded_at IS NULL AND p.ends_at > $1 AND p.ends_at <= $2
+		  AND NOT EXISTS (SELECT 1 FROM subscription_purchases q WHERE q.user_id = p.user_id AND q.ends_at > p.ends_at)
+		ORDER BY p.ends_at LIMIT 500`, now, now.Add(planReminderLead))
 	if err != nil {
-		return err
+		return 0, err
 	}
-	var lots []int64
+	var ids []int64
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
-		}
-		lots = append(lots, id)
-	}
-	rows.Close()
-	for _, lot := range lots {
-		if _, err := s.billing.VoidLot(ctx, lot, "订阅已结束"); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
-// processInvoice grants credits for a paid subscription invoice. It returns the local
-// subscription id (0 when the invoice is not one of ours).
-func (s *SubscriptionService) processInvoice(ctx context.Context, invoiceID string) (int64, error) {
-	inv, err := s.stripe.GetInvoice(ctx, invoiceID)
-	if err != nil {
-		return 0, err
-	}
-	if !inv.Paid || inv.SubscriptionID == "" {
-		return 0, nil
-	}
-	stripeSub, err := s.stripe.GetSubscription(ctx, inv.SubscriptionID)
-	if err != nil {
-		return 0, err
-	}
-	id, err := s.localForStripe(ctx, stripeSub)
-	if err != nil || id == 0 {
-		return id, err
-	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return id, err
-	}
-	defer tx.Rollback(ctx)
-	local, err := s.lockSubscription(ctx, tx, id)
-	if err != nil {
-		return id, err
-	}
-	if _, err = s.applyStripeState(ctx, tx, local, stripeSub); err != nil {
-		return id, err
-	}
-	switch inv.BillingReason {
-	case "subscription_create", "subscription_cycle":
-		if len(inv.PriceIDs) == 0 {
-			return id, fmt.Errorf("账单 %s 没有订阅价格", inv.ID)
-		}
-		plan, err := s.planByPrice(ctx, tx, inv.PriceIDs[len(inv.PriceIDs)-1])
-		if err != nil {
-			return id, err
-		}
-		status := SubActive
-		if stripeSub.CancelAtPeriodEnd {
-			status = SubCanceled
-		}
-		if stripeSub.Status == "canceled" || stripeSub.Status == "incomplete_expired" {
-			status = SubExpired
-		}
-		// A paid renewal ends any suspension and applies a scheduled downgrade.
-		if _, err = tx.Exec(ctx, `
-			UPDATE subscriptions SET plan_id=$1::bigint, status=$2,
-			  pending_plan_id=CASE WHEN pending_plan_id=$1::bigint THEN NULL ELSE pending_plan_id END,
-			  checkout_expires_at=NULL, updated_at=now()
-			WHERE id=$3`, plan.ID, status, id); err != nil {
-			return id, err
-		}
-		start, end := inv.PeriodStart, inv.PeriodEnd
-		if start.IsZero() {
-			start, end = stripeSub.CurrentPeriodStart, stripeSub.CurrentPeriodEnd
-		}
-		from, to := start, end
-		if plan.Interval == "year" {
-			from, to = monthlyWindow(start, end, 1)
-		}
-		if _, err = s.grantTx(ctx, tx, local, plan, "period", inv.ID+":m1", inv.ID, plan.MonthlyCredits, from, to); err != nil {
-			return id, err
-		}
-	case "subscription_update":
-		key := inv.ID + ":upgrade"
-		var done bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM subscription_grants WHERE grant_key=$1)`, key).Scan(&done); err != nil || done {
-			return id, err
-		}
-		newPlan, err := s.planByPrice(ctx, tx, stripeSub.PriceID)
-		if err != nil {
-			return id, err
-		}
-		oldPlan, err := s.planByID(ctx, tx, local.planID)
-		if err != nil {
-			return id, err
-		}
-		if newPlan.ID == oldPlan.ID {
-			break
-		}
-		if _, err = tx.Exec(ctx, `UPDATE subscriptions SET plan_id=$1, pending_plan_id=NULL, updated_at=now() WHERE id=$2`, newPlan.ID, id); err != nil {
-			return id, err
-		}
-		diff := newPlan.MonthlyCredits - oldPlan.MonthlyCredits
-		if diff > 0 {
-			windowEnd, err := s.currentWindowEnd(ctx, tx, id)
-			if err != nil {
-				return id, err
-			}
-			if windowEnd.After(s.now()) {
-				if _, err = s.grantTx(ctx, tx, local, newPlan, "upgrade", key, inv.ID, diff, s.now(), windowEnd); err != nil {
-					return id, err
-				}
-			}
-		}
-	}
-	return id, tx.Commit(ctx)
-}
-
-// currentWindowEnd is the end of the period grant window that covers now.
-func (s *SubscriptionService) currentWindowEnd(ctx context.Context, tx pgx.Tx, subscriptionID int64) (time.Time, error) {
-	var end time.Time
-	err := tx.QueryRow(ctx, `
-		SELECT window_end FROM subscription_grants
-		WHERE subscription_id=$1 AND kind='period' AND window_start <= $2 AND window_end > $2
-		ORDER BY window_end DESC LIMIT 1`, subscriptionID, s.now()).Scan(&end)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, nil
-	}
-	return end, err
-}
-
-// grantDueMonthlyWindows grants the monthly windows of a yearly subscription that have
-// started but not been granted. Each window has a fixed grant key, so it is granted once.
-func (s *SubscriptionService) grantDueMonthlyWindows(ctx context.Context, subscriptionID int64) error {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	local, err := s.lockSubscription(ctx, tx, subscriptionID)
-	if err != nil {
-		return err
-	}
-	if local.Status != SubActive && local.Status != SubCanceled {
-		return nil
-	}
-	if local.CurrentPeriodStart == nil || local.CurrentPeriodEnd == nil {
-		return nil
-	}
-	plan, err := s.planByID(ctx, tx, local.planID)
-	if err != nil || plan.Interval != "year" {
-		return err
-	}
-	// The first window of the current period was granted from its paid invoice.
-	var invoiceID string
-	err = tx.QueryRow(ctx, `
-		SELECT invoice_id FROM subscription_grants
-		WHERE subscription_id=$1 AND kind='period' AND grant_key LIKE '%:m1' AND window_start=$2
-		ORDER BY id DESC LIMIT 1`, subscriptionID, *local.CurrentPeriodStart).Scan(&invoiceID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	now := s.now()
-	for k := 2; k <= 12; k++ {
-		from, to := monthlyWindow(*local.CurrentPeriodStart, *local.CurrentPeriodEnd, k)
-		if from.After(now) || !from.Before(*local.CurrentPeriodEnd) {
-			break
-		}
-		if _, err := s.grantTx(ctx, tx, local, plan, "period", fmt.Sprintf("%s:m%d", invoiceID, k), invoiceID, plan.MonthlyCredits, from, to); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
-}
-
-// ReconcileSubscriptions grants due yearly windows, repairs grants missed because a
-// webhook never arrived, and expires abandoned checkouts. It is safe to run repeatedly.
-func (s *SubscriptionService) ReconcileSubscriptions(ctx context.Context) (int, error) {
-	if err := s.expireStaleCheckouts(ctx, 0); err != nil {
-		return 0, err
-	}
-	rows, err := s.db.Query(ctx, `
-		SELECT s.id, COALESCE(s.stripe_subscription_id,''),
-		       NOT EXISTS (
-		         SELECT 1 FROM subscription_grants g
-		         WHERE g.subscription_id=s.id AND g.kind='period' AND g.window_start <= $1 AND g.window_end > $1)
-		FROM subscriptions s
-		WHERE s.status IN ('active','canceled','suspended') AND s.stripe_subscription_id IS NOT NULL`, s.now())
-	if err != nil {
-		return 0, err
-	}
-	type item struct {
-		id       int64
-		stripeID string
-		missing  bool
-	}
-	var items []item
-	for rows.Next() {
-		var it item
-		if err := rows.Scan(&it.id, &it.stripeID, &it.missing); err != nil {
-			rows.Close()
 			return 0, err
 		}
-		items = append(items, it)
+		ids = append(ids, id)
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	processed := 0
-	for _, it := range items {
-		var err error
-		if it.missing {
-			// No grant covers now: check Stripe for a paid invoice we never heard about.
-			_, err = s.SyncStripeSubscription(ctx, it.stripeID)
-		} else {
-			err = s.grantDueMonthlyWindows(ctx, it.id)
-		}
+	sent := 0
+	var firstErr error
+	for _, id := range ids {
+		ok, err := s.remindOne(ctx, id, now)
 		if err != nil {
-			log.Printf("subscription %d reconciliation failed: %v", it.id, err)
+			log.Printf("plan expiry reminder %d failed: %v", id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		processed++
+		if ok {
+			sent++
+		}
 	}
-	return processed, nil
+	return sent, firstErr
 }
 
-// AdminResync refreshes one subscription from Stripe and grants anything missing.
-func (s *SubscriptionService) AdminResync(ctx context.Context, publicID string) (*SubscriptionDTO, error) {
-	var stripeID string
-	if err := s.db.QueryRow(ctx, `SELECT COALESCE(stripe_subscription_id,'') FROM subscriptions WHERE public_id=$1`, publicID).Scan(&stripeID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNoSubscription
-		}
-		return nil, err
-	}
-	if stripeID == "" {
-		return nil, errors.New("该订阅尚未完成结账，无法同步")
-	}
-	if _, err := s.SyncStripeSubscription(ctx, stripeID); err != nil {
-		return nil, err
-	}
-	d, _, err := s.AdminSubscription(ctx, publicID)
-	return d, err
-}
-
-// ---------------------------------------------------------------------------
-// Changing a subscription
-// ---------------------------------------------------------------------------
-
-// ChangePlan upgrades immediately (same interval, higher tier) or schedules any other
-// change for the next period. Choosing the current plan again cancels a scheduled change.
-func (s *SubscriptionService) ChangePlan(ctx context.Context, userID int64, planCode string) (*SubscriptionDTO, error) {
-	local, err := s.openSubscription(ctx, s.db, userID, false)
-	if err != nil {
-		return nil, err
-	}
-	if local.Status != SubActive || local.stripeSubID == "" {
-		return nil, ErrSubscriptionNotReady
-	}
-	target, err := s.planByCode(ctx, planCode)
-	if err != nil {
-		return nil, err
-	}
-	current, err := s.planByID(ctx, s.db, local.planID)
-	if err != nil {
-		return nil, err
-	}
-	if target.ID == current.ID {
-		return s.RevertPendingChange(ctx, userID)
-	}
-	if !target.IsEnabled {
-		return nil, ErrPlanUnavailable
-	}
-	price, ok := target.price(local.Currency)
-	if !ok {
-		return nil, fmt.Errorf("该套餐暂不支持 %s 支付", local.Currency)
-	}
-	stripeSub, err := s.stripe.GetSubscription(ctx, local.stripeSubID)
-	if err != nil {
-		return nil, err
-	}
-	if target.Interval == current.Interval && target.TierRank > current.TierRank {
-		if stripeSub.ScheduleID != "" {
-			if err := s.stripe.ReleaseSchedule(ctx, stripeSub.ScheduleID); err != nil {
-				return nil, err
-			}
-		}
-		updated, err := s.stripe.UpdateSubscriptionPrice(ctx, stripeSub.ID, stripeSub.ItemID, price.StripePriceID, "always_invoice", "pending_if_incomplete")
-		if err != nil {
-			return nil, err
-		}
-		if updated.HasPendingUpdate || updated.PriceID != price.StripePriceID {
-			return nil, ErrUpgradePaymentFailed
-		}
-		if _, err := s.db.Exec(ctx, `UPDATE subscriptions SET pending_plan_id=NULL, stripe_schedule_id=NULL, updated_at=now() WHERE id=$1`, local.ID); err != nil {
-			return nil, err
-		}
-		// The proration invoice was paid synchronously; grant now instead of waiting
-		// for the webhook. Both paths share the grant key.
-		if updated.LatestInvoiceID != "" {
-			if _, err := s.processInvoice(ctx, updated.LatestInvoiceID); err != nil {
-				return nil, err
-			}
-		}
-		return s.MySubscription(ctx, userID)
-	}
-	scheduleID, err := s.stripe.ScheduleNextPeriodPrice(ctx, stripeSub, price.StripePriceID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.db.Exec(ctx, `UPDATE subscriptions SET pending_plan_id=$1, stripe_schedule_id=$2, updated_at=now() WHERE id=$3`, target.ID, scheduleID, local.ID); err != nil {
-		return nil, err
-	}
-	return s.MySubscription(ctx, userID)
-}
-
-// RevertPendingChange cancels a scheduled downgrade or interval change.
-func (s *SubscriptionService) RevertPendingChange(ctx context.Context, userID int64) (*SubscriptionDTO, error) {
-	local, err := s.openSubscription(ctx, s.db, userID, false)
-	if err != nil {
-		return nil, err
-	}
-	if local.stripeSchedule != "" {
-		if err := s.stripe.ReleaseSchedule(ctx, local.stripeSchedule); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := s.db.Exec(ctx, `UPDATE subscriptions SET pending_plan_id=NULL, stripe_schedule_id=NULL, updated_at=now() WHERE id=$1`, local.ID); err != nil {
-		return nil, err
-	}
-	return s.MySubscription(ctx, userID)
-}
-
-// Cancel stops renewal; the current period's benefits and credits stay until it ends.
-func (s *SubscriptionService) Cancel(ctx context.Context, userID int64) (*SubscriptionDTO, error) {
-	local, err := s.openSubscription(ctx, s.db, userID, false)
-	if err != nil {
-		return nil, err
-	}
-	if (local.Status != SubActive && local.Status != SubSuspended) || local.stripeSubID == "" {
-		return nil, ErrSubscriptionNotReady
-	}
-	if local.stripeSchedule != "" {
-		if err := s.stripe.ReleaseSchedule(ctx, local.stripeSchedule); err != nil {
-			return nil, err
-		}
-	}
-	updated, err := s.stripe.SetCancelAtPeriodEnd(ctx, local.stripeSubID, true)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.applyLocalCancel(ctx, local, updated); err != nil {
-		return nil, err
-	}
-	return s.MySubscription(ctx, userID)
-}
-
-// Resume undoes a cancellation before the period ends.
-func (s *SubscriptionService) Resume(ctx context.Context, userID int64) (*SubscriptionDTO, error) {
-	local, err := s.openSubscription(ctx, s.db, userID, false)
-	if err != nil {
-		return nil, err
-	}
-	if local.Status != SubCanceled || local.stripeSubID == "" {
-		return nil, ErrSubscriptionNotReady
-	}
-	updated, err := s.stripe.SetCancelAtPeriodEnd(ctx, local.stripeSubID, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.applyLocalCancel(ctx, local, updated); err != nil {
-		return nil, err
-	}
-	return s.MySubscription(ctx, userID)
-}
-
-func (s *SubscriptionService) applyLocalCancel(ctx context.Context, local SubscriptionDTO, updated StripeSubscription) error {
+func (s *SubscriptionService) remindOne(ctx context.Context, id int64, now time.Time) (bool, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
-	fresh, err := s.lockSubscription(ctx, tx, local.ID)
+	var userID int64
+	var planName string
+	var endsAt time.Time
+	err = tx.QueryRow(ctx, `
+		UPDATE subscription_purchases p SET reminded_at=$2
+		FROM subscription_plans sp
+		WHERE p.id=$1 AND p.reminded_at IS NULL AND sp.id = p.plan_id
+		  AND NOT EXISTS (SELECT 1 FROM subscription_purchases q WHERE q.user_id = p.user_id AND q.ends_at > p.ends_at)
+		RETURNING p.user_id, sp.name, p.ends_at`, id, now).Scan(&userID, &planName, &endsAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := s.applyStripeState(ctx, tx, fresh, updated); err != nil {
-		return err
+	// The content is data the client formats in the user's language and time zone.
+	content, _ := json.Marshal(map[string]string{"plan": planName, "ends_at": endsAt.UTC().Format(time.RFC3339)})
+	if _, err := tx.Exec(ctx, `INSERT INTO notifications (user_id, title, content, type) VALUES ($1,$2,$3,$4)`,
+		userID, "套餐即将到期", string(content), NotificationPlanExpiring); err != nil {
+		return false, err
 	}
-	return tx.Commit(ctx)
-}
-
-// PortalURL returns a Stripe Customer Portal link for payment methods and invoices.
-func (s *SubscriptionService) PortalURL(ctx context.Context, userID int64, fallbackBase string) (string, error) {
-	base, err := s.returnBase(fallbackBase)
-	if err != nil {
-		return "", err
-	}
-	var customerID string
-	if err := s.db.QueryRow(ctx, `SELECT COALESCE(stripe_customer_id,'') FROM users WHERE id=$1`, userID).Scan(&customerID); err != nil {
-		return "", err
-	}
-	if customerID == "" {
-		return "", ErrNoSubscription
-	}
-	return s.stripe.CreatePortalSession(ctx, customerID, base+"/app/subscription")
+	return true, tx.Commit(ctx)
 }
 
 // ---------------------------------------------------------------------------
-// Webhooks
+// Admin
 // ---------------------------------------------------------------------------
 
-type stripeEventEnvelope struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	Data struct {
-		Object struct {
-			ID                string          `json:"id"`
-			Mode              string          `json:"mode"`
-			ClientReferenceID string          `json:"client_reference_id"`
-			Subscription      json.RawMessage `json:"subscription"`
-			Charge            json.RawMessage `json:"charge"`
-			Reason            string          `json:"reason"`
-		} `json:"object"`
-	} `json:"data"`
+type PlanOrderDTO struct {
+	OrderNo   string     `json:"order_no"`
+	OrderType string     `json:"order_type"`
+	Channel   string     `json:"channel"`
+	Amount    float64    `json:"amount"`
+	Currency  string     `json:"currency"`
+	Status    string     `json:"status"`
+	PaidAt    *time.Time `json:"paid_at"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
-// VerifyWebhook checks the Stripe signature with the configured webhook secret.
-func (s *SubscriptionService) VerifyWebhook(ctx context.Context, raw []byte, signature string) error {
-	cfg, err := s.payment.ProviderConfig(ctx)
+type PurchaseDetailDTO struct {
+	Purchase PlanPurchaseDTO `json:"purchase"`
+	Grants   []PlanGrantDTO  `json:"grants"`
+	Orders   []PlanOrderDTO  `json:"orders"`
+}
+
+// ListPurchases lists purchases for the admin, newest first. status is active, queued or
+// ended (empty for all); search matches the user's public id, nickname or the order number.
+func (s *SubscriptionService) ListPurchases(ctx context.Context, status, search string, page, pageSize int) ([]PlanPurchaseDTO, int, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
+	now := s.now()
+	args := []any{now}
+	conditions := []string{}
+	switch status {
+	case PurchaseActive:
+		conditions = append(conditions, "p.starts_at <= $1 AND p.ends_at > $1")
+	case PurchaseQueued:
+		conditions = append(conditions, "p.starts_at > $1")
+	case PurchaseEnded:
+		conditions = append(conditions, "p.ends_at <= $1")
+	case "":
+		conditions = append(conditions, "$1::timestamptz IS NOT NULL")
+	default:
+		return nil, 0, errors.New("未知的状态")
+	}
+	if search = strings.TrimSpace(search); search != "" {
+		args = append(args, "%"+search+"%")
+		conditions = append(conditions, fmt.Sprintf("(u.public_id ILIKE $%d OR COALESCE(u.nickname,'') ILIKE $%d OR p.order_no ILIKE $%d)", len(args), len(args), len(args)))
+	}
+	where := " WHERE " + strings.Join(conditions, " AND ")
+	var total int
+	if err := s.db.QueryRow(ctx, `SELECT COUNT(*)`+purchaseFrom+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	args = append(args, pageSize, (page-1)*pageSize)
+	rows, err := s.db.Query(ctx, `SELECT `+purchaseColumns+purchaseFrom+where+
+		fmt.Sprintf(` ORDER BY p.created_at DESC, p.id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	if !cfg.StripeWebhookReady() {
-		return errors.New("Stripe webhook 配置不完整")
-	}
-	return VerifyStripeSignature(cfg.StripeWebhookSecret, raw, signature, s.now())
+	items, err := collectPurchases(rows, now)
+	return items, total, err
 }
 
-// IsSubscriptionEvent reports whether a verified Stripe event belongs to subscriptions
-// rather than one-time payments.
-func IsSubscriptionEvent(raw []byte) bool {
-	var ev stripeEventEnvelope
-	if json.Unmarshal(raw, &ev) != nil {
-		return false
+// PurchaseDetail returns a purchase with its monthly grants and payment orders.
+func (s *SubscriptionService) PurchaseDetail(ctx context.Context, publicID string) (*PurchaseDetailDTO, error) {
+	now := s.now()
+	purchase, err := scanPurchase(s.db.QueryRow(ctx, `SELECT `+purchaseColumns+purchaseFrom+` WHERE p.public_id=$1`, strings.TrimSpace(publicID)), now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errors.New("购买记录不存在")
 	}
-	switch {
-	case strings.HasPrefix(ev.Type, "checkout.session."):
-		return ev.Data.Object.Mode == "subscription"
-	case ev.Type == "invoice.paid", ev.Type == "invoice.payment_failed",
-		ev.Type == "customer.subscription.updated", ev.Type == "customer.subscription.deleted",
-		ev.Type == "charge.dispute.created":
-		return true
-	}
-	return false
-}
-
-// HandleStripeEvent processes a verified subscription event once. Repeated deliveries of
-// a processed event are acknowledged without side effects; failed ones are retried.
-func (s *SubscriptionService) HandleStripeEvent(ctx context.Context, raw []byte) error {
-	var ev stripeEventEnvelope
-	if err := json.Unmarshal(raw, &ev); err != nil || ev.ID == "" {
-		return errors.New("Stripe webhook 数据格式错误")
-	}
-	var result string
-	err := s.db.QueryRow(ctx, `
-		INSERT INTO stripe_events (event_id, type, object_id) VALUES ($1,$2,$3)
-		ON CONFLICT (event_id) DO UPDATE SET event_id=EXCLUDED.event_id
-		RETURNING result`, ev.ID, ev.Type, ev.Data.Object.ID).Scan(&result)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if result == "processed" || result == "ignored" {
-		return nil
+	out := &PurchaseDetailDTO{Purchase: purchase, Orders: []PlanOrderDTO{}}
+	rows, err := s.db.Query(ctx, `SELECT `+grantColumns+grantFrom+` WHERE g.purchase_id=$1 ORDER BY g.month_index, g.kind, g.id`, purchase.ID)
+	if err != nil {
+		return nil, err
 	}
-	subID, outcome, handleErr := s.dispatch(ctx, ev)
-	status, message := outcome, ""
-	if handleErr != nil {
-		status, message = "failed", handleErr.Error()
+	if out.Grants, err = collectGrants(rows); err != nil {
+		return nil, err
 	}
-	if _, err := s.db.Exec(ctx, `
-		UPDATE stripe_events SET result=$1, error=$2, processed_at=now(), subscription_id=COALESCE(NULLIF($3::bigint,0), subscription_id)
-		WHERE event_id=$4`, status, message, subID, ev.ID); err != nil {
-		return err
+	rows, err = s.db.Query(ctx, `
+		SELECT order_no, order_type, channel, amount::float8, currency, status, paid_at, created_at
+		FROM orders WHERE order_no=$1 OR subscription_purchase_id=$2 ORDER BY created_at, id`, purchase.OrderNo, purchase.ID)
+	if err != nil {
+		return nil, err
 	}
-	return handleErr
-}
-
-func (s *SubscriptionService) dispatch(ctx context.Context, ev stripeEventEnvelope) (int64, string, error) {
-	obj := ev.Data.Object
-	switch ev.Type {
-	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
-		session, err := s.stripe.GetCheckoutSession(ctx, obj.ID)
-		if err != nil {
-			return 0, "", err
+	defer rows.Close()
+	for rows.Next() {
+		var o PlanOrderDTO
+		if err := rows.Scan(&o.OrderNo, &o.OrderType, &o.Channel, &o.Amount, &o.Currency, &o.Status, &o.PaidAt, &o.CreatedAt); err != nil {
+			return nil, err
 		}
-		if session.SubscriptionID == "" {
-			return 0, "ignored", nil
-		}
-		var id int64
-		err = s.db.QueryRow(ctx, `
-			UPDATE subscriptions SET stripe_subscription_id=$1, updated_at=now()
-			WHERE public_id=$2 AND (stripe_subscription_id IS NULL OR stripe_subscription_id=$1) RETURNING id`,
-			session.SubscriptionID, session.ClientReferenceID).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, "ignored", nil
-		}
-		if err != nil {
-			return 0, "", err
-		}
-		_, err = s.SyncStripeSubscription(ctx, session.SubscriptionID)
-		return id, "processed", err
-	case "checkout.session.expired":
-		var id int64
-		err := s.db.QueryRow(ctx, `
-			UPDATE subscriptions SET status='expired', ended_at=now(), updated_at=now()
-			WHERE checkout_session_id=$1 AND status='incomplete' RETURNING id`, obj.ID).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, "ignored", nil
-		}
-		return id, "processed", err
-	case "invoice.paid":
-		id, err := s.processInvoice(ctx, obj.ID)
-		if err == nil && id != 0 {
-			err = s.grantDueMonthlyWindows(ctx, id)
-		}
-		if id == 0 && err == nil {
-			return 0, "ignored", nil
-		}
-		return id, "processed", err
-	case "invoice.payment_failed":
-		inv, err := s.stripe.GetInvoice(ctx, obj.ID)
-		if err != nil {
-			return 0, "", err
-		}
-		if inv.BillingReason != "subscription_cycle" || inv.SubscriptionID == "" {
-			return 0, "ignored", nil
-		}
-		var id int64
-		err = s.db.QueryRow(ctx, `
-			UPDATE subscriptions SET status='suspended', updated_at=now()
-			WHERE stripe_subscription_id=$1 AND status IN ('active','canceled','suspended') RETURNING id`, inv.SubscriptionID).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, "ignored", nil
-		}
-		return id, "processed", err
-	case "customer.subscription.updated", "customer.subscription.deleted":
-		id, err := s.SyncStripeSubscription(ctx, obj.ID)
-		if id == 0 && err == nil {
-			return 0, "ignored", nil
-		}
-		return id, "processed", err
-	case "charge.dispute.created":
-		chargeID := expandableID(obj.Charge)
-		if chargeID == "" {
-			return 0, "ignored", nil
-		}
-		charge, err := s.stripe.GetCharge(ctx, chargeID)
-		if err != nil {
-			return 0, "", err
-		}
-		if charge.InvoiceID == "" {
-			return 0, "ignored", nil
-		}
-		inv, err := s.stripe.GetInvoice(ctx, charge.InvoiceID)
-		if err != nil {
-			return 0, "", err
-		}
-		var id int64
-		err = s.db.QueryRow(ctx, `
-			UPDATE subscriptions SET dispute_flag=true, dispute_note=$1, updated_at=now()
-			WHERE stripe_subscription_id=$2 RETURNING id`,
-			fmt.Sprintf("拒付 %s（原因：%s，账单 %s）", obj.ID, obj.Reason, inv.ID), inv.SubscriptionID).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, "ignored", nil
-		}
-		return id, "processed", err
+		out.Orders = append(out.Orders, o)
 	}
-	return 0, "ignored", nil
+	return out, rows.Err()
 }

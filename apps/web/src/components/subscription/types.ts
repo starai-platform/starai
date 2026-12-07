@@ -1,57 +1,117 @@
-export type PlanCurrency = "JPY" | "USD";
-export type PlanInterval = "month" | "year";
-
-export type PlanPrice = {
-  currency: PlanCurrency;
-  unit_amount: number;
-  tax_behavior?: string;
-};
+export type PlanTerm = "month" | "year";
 
 export type SubscriptionPlan = {
   code: string;
   name: string;
   description: string;
   tier_rank: number;
-  interval: PlanInterval;
   monthly_credits: number;
+  monthly_price: number;
+  annual_price: number | null;
+  annual_saving_percent: number;
   is_enabled: boolean;
   sort_order: number;
-  prices: PlanPrice[];
 };
 
-export type SubscriptionGrant = {
-  kind: "period" | "upgrade";
-  credits: number;
+export type PurchaseStatus = "active" | "queued" | "ended";
+
+export type PlanPurchase = {
+  public_id: string;
+  plan_code: string;
   plan_name: string;
+  tier_rank: number;
+  term: PlanTerm;
+  months: number;
+  order_no: string;
+  amount: number;
+  currency: string;
+  starts_at: string;
+  ends_at: string;
+  status: PurchaseStatus;
+  created_at: string;
+  user_public_id?: string;
+  nickname?: string;
+};
+
+export type PlanGrant = {
+  id: number;
+  purchase_public_id: string;
+  month_index: number;
+  months: number;
+  kind: "month" | "upgrade";
+  plan_name: string;
+  credits: number;
   window_start: string;
   window_end: string;
-  created_at: string;
+  granted_at: string | null;
+  order_no: string;
 };
 
-export type SubscriptionStatus = "incomplete" | "active" | "suspended" | "canceled" | "expired";
-
-export type MySubscription = {
-  public_id: string;
-  status: SubscriptionStatus;
-  currency: PlanCurrency;
+export type CurrentPlan = {
+  purchase: PlanPurchase;
   plan: SubscriptionPlan;
-  pending_plan?: SubscriptionPlan | null;
-  current_period_start: string | null;
-  current_period_end: string | null;
-  cancel_at_period_end: boolean;
-  next_charge_amount?: number | null;
-  grants: SubscriptionGrant[];
+  month_index: number;
+  window_start: string;
+  window_end: string;
+  credits: number;
 };
 
-export type MySubscriptionResponse = {
-  subscription: MySubscription | null;
+export type UpgradeQuote = {
+  plan_code: string;
+  plan_name: string;
+  term: PlanTerm;
+  amount: number;
+  currency: string;
+  remaining_months: number;
+  credits_now: number;
+  monthly_credits: number;
+  window_end: string;
+  purchase_ends_at: string;
+  available: boolean;
+  reason?: string;
+  reason_code?: "no_annual" | "no_gain" | "not_higher" | "unavailable";
+};
+
+export type PurchasePreview = {
+  starts_at: string;
+  month_ends_at: string;
+  year_ends_at: string;
+  extends: boolean;
+};
+
+export type MyPlanResponse = {
+  currency: string;
   plans: SubscriptionPlan[];
-  locked_currency: string;
-  has_open_subscription: boolean;
+  current: CurrentPlan | null;
+  membership_ends_at: string | null;
+  queued: PlanPurchase[];
+  purchases: PlanPurchase[];
+  upcoming: PlanGrant[];
+  grants: PlanGrant[];
+  preview: PurchasePreview;
+  upgrades: UpgradeQuote[];
 };
 
-export function planPrice(plan: SubscriptionPlan, currency: string): PlanPrice | undefined {
-  return plan.prices.find((price) => price.currency === currency);
+export type PaymentConfig = {
+  payment_enabled?: boolean;
+  payment_provider?: string;
+  payment_currency?: string;
+  payment_mock_mode?: boolean;
+  payment_unavailable_reason?: string;
+};
+
+export type PlanOrder = {
+  order_no: string;
+  status: string;
+  amount: number;
+  currency: string;
+  checkout_url?: string;
+  order_type?: string;
+  plan_name?: string;
+};
+
+export function termPrice(plan: SubscriptionPlan, term: PlanTerm): number | null {
+  return term === "year" ? plan.annual_price : plan.monthly_price;
 }
 
 export function formatPlanAmount(amount: number, currency: string, locale: string) {
@@ -62,16 +122,11 @@ export function formatPlanAmount(amount: number, currency: string, locale: strin
   }
 }
 
-/** JPY prices are tax inclusive and USD prices exclude tax unless Stripe says otherwise. */
-export function taxIncluded(price: PlanPrice) {
-  if (price.tax_behavior === "inclusive") return true;
-  if (price.tax_behavior === "exclusive") return false;
-  return price.currency === "JPY";
-}
-
-export function addInterval(from: Date, interval: PlanInterval) {
-  const next = new Date(from);
-  if (interval === "year") next.setFullYear(next.getFullYear() + 1);
-  else next.setMonth(next.getMonth() + 1);
-  return next;
+/** Date and time in the user's locale and time zone. */
+export function formatPlanTime(value: string | Date, locale: string) {
+  try {
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  } catch {
+    return String(value);
+  }
 }

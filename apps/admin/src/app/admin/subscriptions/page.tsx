@@ -1,48 +1,60 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { adminApi } from "@/lib/api";
 
-type Plan = { code: string; name: string; interval: "month" | "year"; monthly_credits: number };
-
-type Grant = { kind: "period" | "upgrade"; credits: number; plan_name: string; window_start: string; window_end: string; created_at: string };
-
-type Subscription = {
+type Purchase = {
   public_id: string;
-  status: string;
+  plan_code: string;
+  plan_name: string;
+  term: "month" | "year";
+  months: number;
+  order_no: string;
+  amount: number;
   currency: string;
-  plan: Plan;
-  pending_plan?: Plan | null;
-  current_period_start: string | null;
-  current_period_end: string | null;
-  cancel_at_period_end: boolean;
-  next_charge_amount?: number | null;
-  dispute_flag: boolean;
-  dispute_note?: string;
-  stripe_customer_id?: string;
-  stripe_subscription_id?: string;
+  starts_at: string;
+  ends_at: string;
+  status: "active" | "queued" | "ended";
   created_at: string;
-  ended_at?: string | null;
-  grants: Grant[];
   user_public_id?: string;
-  user_nickname?: string;
+  nickname?: string;
 };
 
-type StripeEvent = { event_id: string; type: string; result: string; error?: string; received_at: string; processed_at?: string | null };
+type Grant = {
+  id: number;
+  month_index: number;
+  months: number;
+  kind: "month" | "upgrade";
+  plan_name: string;
+  credits: number;
+  window_start: string;
+  window_end: string;
+  granted_at: string | null;
+  order_no: string;
+};
+
+type PlanOrder = { order_no: string; order_type: string; channel: string; amount: number; currency: string; status: string; paid_at: string | null; created_at: string };
 
 const STATUS_META: Record<string, { label: string; className: string }> = {
-  incomplete: { label: "待支付", className: "bg-gray-100 text-gray-500" },
   active: { label: "生效中", className: "bg-emerald-50 text-emerald-600" },
-  suspended: { label: "已停用（续费失败）", className: "bg-red-50 text-red-600" },
-  canceled: { label: "已取消（到期结束）", className: "bg-amber-50 text-amber-700" },
-  expired: { label: "已结束", className: "bg-gray-100 text-gray-400" },
+  queued: { label: "排队中", className: "bg-blue-50 text-blue-600" },
+  ended: { label: "已结束", className: "bg-gray-100 text-gray-400" },
 };
 
-const EVENT_RESULT: Record<string, string> = { processed: "已处理", ignored: "已忽略", failed: "失败", pending: "处理中" };
+const ORDER_TYPE: Record<string, string> = { plan: "购买", plan_upgrade: "升级", recharge: "充值" };
+const ORDER_STATUS: Record<string, string> = { paid: "已支付", pending: "待支付", expired: "已过期", failed: "失败" };
 
 function time(value?: string | null) {
   return value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "-";
+}
+
+function money(amount: number, currency: string) {
+  try {
+    return new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: currency === "JPY" ? 0 : 2 }).format(amount);
+  } catch {
+    return `${amount} ${currency}`;
+  }
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -51,8 +63,10 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export default function SubscriptionsPage() {
-  const [items, setItems] = useState<Subscription[]>([]);
-  const [status, setStatus] = useState("");
+  const [items, setItems] = useState<Purchase[]>([]);
+  const [status, setStatus] = useState("all");
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -63,172 +77,229 @@ export default function SubscriptionsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
-      if (status) params.set("status", status);
-      const result = await adminApi<{ items: Subscription[]; total: number }>(`/subscriptions?${params}`);
+      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), status });
+      if (search) params.set("q", search);
+      const result = await adminApi<{ items: Purchase[]; total: number }>(`/subscriptions?${params}`);
       setItems(result.items || []);
       setTotal(result.total || 0);
+      setMessage("");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "加载订阅失败");
+      setMessage(error instanceof Error ? error.message : "加载购买记录失败");
     } finally {
       setLoading(false);
     }
-  }, [page, status]);
+  }, [page, status, search]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-950">订阅管理</h1>
-          <p className="mt-1 max-w-3xl text-sm text-gray-500">订阅状态以 Stripe 为准，由 Webhook 同步；每小时会自动核对一次漏发的算力。退款和拒付不会自动处理，拒付的订阅会显示标记，需要人工跟进。</p>
+          <h1 className="text-2xl font-bold text-gray-950">套餐购买记录</h1>
+          <p className="mt-1 max-w-3xl text-sm text-gray-500">
+            每次付款成功生成一条购买记录。有效期内再次购买会顺延到当前套餐之后（排队中）；年付的算力每月开始时自动发放。套餐不自动续费，退款需在支付渠道处理后，用余额调整功能人工处理算力。
+          </p>
         </div>
-        <select value={status} onChange={(e) => { setPage(1); setStatus(e.target.value); }} className="h-10 rounded-xl border border-gray-200 bg-white px-3 text-sm">
-          <option value="">全部状态</option>
-          {Object.entries(STATUS_META).map(([value, meta]) => <option key={value} value={value}>{meta.label}</option>)}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setPage(1);
+              setSearch(query.trim());
+            }}
+            className="flex h-10 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3"
+          >
+            <Search size={14} className="text-gray-400" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="用户 ID / 昵称 / 订单号" className="w-48 text-sm outline-none" />
+          </form>
+          <select
+            value={status}
+            onChange={(e) => {
+              setPage(1);
+              setStatus(e.target.value);
+            }}
+            className="h-10 rounded-xl border border-gray-200 bg-white px-3 text-sm"
+          >
+            <option value="all">全部状态</option>
+            {Object.entries(STATUS_META).map(([value, meta]) => (
+              <option key={value} value={value}>
+                {meta.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {message && <div className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600">{message}</div>}
 
       <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <table className="w-full min-w-[900px] text-sm">
+        <table className="w-full min-w-[960px] text-sm">
           <thead className="bg-gray-50 text-gray-500">
             <tr>
               <th className="px-4 py-3 text-left">用户</th>
               <th className="px-4 py-3 text-left">套餐</th>
+              <th className="px-4 py-3 text-left">金额</th>
+              <th className="px-4 py-3 text-left">起止时间</th>
               <th className="px-4 py-3 text-left">状态</th>
-              <th className="px-4 py-3 text-left">币种</th>
-              <th className="px-4 py-3 text-left">当期结束</th>
-              <th className="px-4 py-3 text-left">创建时间</th>
+              <th className="px-4 py-3 text-left">购买时间</th>
               <th className="px-4 py-3 text-right">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {items.map((s) => (
-              <tr key={s.public_id} className="hover:bg-gray-50/70">
-                <td className="px-4 py-3"><div className="font-medium text-gray-900">{s.user_nickname || "-"}</div><div className="font-mono text-xs text-gray-400">{s.user_public_id}</div></td>
+            {items.map((p) => (
+              <tr key={p.public_id} className="hover:bg-gray-50/70">
                 <td className="px-4 py-3">
-                  <div>{s.plan.name} · {s.plan.interval === "year" ? "年付" : "月付"}</div>
-                  {s.pending_plan && <div className="text-xs text-amber-600">下期变更为 {s.pending_plan.name}</div>}
+                  <div className="font-medium text-gray-900">{p.nickname || "-"}</div>
+                  <div className="font-mono text-xs text-gray-400">{p.user_public_id}</div>
                 </td>
-                <td className="px-4 py-3"><div className="flex flex-wrap items-center gap-1"><StatusBadge status={s.status} />{s.dispute_flag && <span className="rounded-full bg-red-600 px-2 py-1 text-xs text-white">拒付</span>}</div></td>
-                <td className="px-4 py-3">{s.currency}</td>
-                <td className="px-4 py-3 text-gray-500">{time(s.current_period_end)}</td>
-                <td className="px-4 py-3 text-gray-500">{time(s.created_at)}</td>
-                <td className="px-4 py-3 text-right"><button type="button" onClick={() => setDetailID(s.public_id)} className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50">详情</button></td>
+                <td className="px-4 py-3">
+                  {p.plan_name} · {p.term === "year" ? "年付" : "月付"}
+                </td>
+                <td className="px-4 py-3">{money(p.amount, p.currency)}</td>
+                <td className="px-4 py-3 text-gray-500">
+                  {time(p.starts_at)} – {time(p.ends_at)}
+                </td>
+                <td className="px-4 py-3">
+                  <StatusBadge status={p.status} />
+                </td>
+                <td className="px-4 py-3 text-gray-500">{time(p.created_at)}</td>
+                <td className="px-4 py-3 text-right">
+                  <button type="button" onClick={() => setDetailID(p.public_id)} className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50">
+                    详情
+                  </button>
+                </td>
               </tr>
             ))}
-            {!loading && items.length === 0 && <tr><td colSpan={7} className="px-4 py-12 text-center text-gray-400">暂无订阅</td></tr>}
-            {loading && <tr><td colSpan={7} className="px-4 py-12 text-center text-gray-400">加载中...</td></tr>}
+            {!loading && items.length === 0 && (
+              <tr>
+                <td colSpan={7} className="px-4 py-12 text-center text-gray-400">
+                  暂无购买记录
+                </td>
+              </tr>
+            )}
+            {loading && (
+              <tr>
+                <td colSpan={7} className="px-4 py-12 text-center text-gray-400">
+                  加载中...
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
 
       {total > pageSize && (
         <div className="flex items-center justify-end gap-2 text-sm">
-          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">上一页</button>
-          <span className="text-gray-500">{page} / {Math.ceil(total / pageSize)}</span>
-          <button type="button" disabled={page * pageSize >= total} onClick={() => setPage(page + 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">下一页</button>
+          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">
+            上一页
+          </button>
+          <span className="text-gray-500">
+            {page} / {Math.ceil(total / pageSize)}
+          </span>
+          <button type="button" disabled={page * pageSize >= total} onClick={() => setPage(page + 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">
+            下一页
+          </button>
         </div>
       )}
 
-      {detailID && <SubscriptionDetail publicID={detailID} onClose={() => setDetailID("")} onChanged={load} />}
+      {detailID && <PurchaseDetail publicID={detailID} onClose={() => setDetailID("")} />}
     </div>
   );
 }
 
-function SubscriptionDetail({ publicID, onClose, onChanged }: { publicID: string; onClose: () => void; onChanged: () => void }) {
-  const [sub, setSub] = useState<Subscription | null>(null);
-  const [events, setEvents] = useState<StripeEvent[]>([]);
-  const [syncing, setSyncing] = useState(false);
+function PurchaseDetail({ publicID, onClose }: { publicID: string; onClose: () => void }) {
+  const [detail, setDetail] = useState<{ purchase: Purchase; grants: Grant[]; orders: PlanOrder[] } | null>(null);
   const [notice, setNotice] = useState("");
 
-  const load = useCallback(async () => {
-    const result = await adminApi<{ subscription: Subscription; events: StripeEvent[] }>(`/subscriptions/${encodeURIComponent(publicID)}`);
-    setSub(result.subscription);
-    setEvents(result.events || []);
+  useEffect(() => {
+    adminApi<{ purchase: Purchase; grants: Grant[]; orders: PlanOrder[] }>(`/subscriptions/${encodeURIComponent(publicID)}`)
+      .then(setDetail)
+      .catch((error) => setNotice(error instanceof Error ? error.message : "加载失败"));
   }, [publicID]);
 
-  useEffect(() => { load().catch((error) => setNotice(error instanceof Error ? error.message : "加载失败")); }, [load]);
-
-  const resync = async () => {
-    setSyncing(true);
-    setNotice("");
-    try {
-      await adminApi(`/subscriptions/${encodeURIComponent(publicID)}/resync`, { method: "POST" });
-      await load();
-      onChanged();
-      setNotice("已与 Stripe 同步，遗漏的算力已补发（不会重复发放）。");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "同步失败");
-    } finally {
-      setSyncing(false);
-    }
-  };
-
+  const p = detail?.purchase;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-semibold text-gray-950">订阅详情</h2>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={() => void resync()} disabled={syncing || !sub?.stripe_subscription_id} className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-gray-200 px-3 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"><RefreshCw size={14} className={syncing ? "animate-spin" : ""} />重新同步</button>
-            <button type="button" onClick={onClose} className="rounded-lg bg-gray-100 p-2 text-gray-500"><X size={16} /></button>
-          </div>
+          <h2 className="font-semibold text-gray-950">购买详情</h2>
+          <button type="button" onClick={onClose} className="rounded-lg bg-gray-100 p-2 text-gray-500">
+            <X size={16} />
+          </button>
         </div>
-        {notice && <div className={`mb-4 rounded-xl px-4 py-3 text-sm ${notice.includes("失败") ? "bg-red-50 text-red-600" : "bg-emerald-50 text-emerald-700"}`}>{notice}</div>}
-        {!sub ? (
-          <div className="py-10 text-center text-sm text-gray-400">加载中...</div>
+        {notice && <div className="mb-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600">{notice}</div>}
+        {!detail || !p ? (
+          !notice && <div className="py-10 text-center text-sm text-gray-400">加载中...</div>
         ) : (
           <>
             <div className="grid gap-3 text-sm sm:grid-cols-3">
-              <Info label="用户" value={`${sub.user_nickname || "-"}（${sub.user_public_id || "-"}）`} />
-              <Info label="订阅 ID" value={sub.public_id} />
-              <Info label="状态" value={STATUS_META[sub.status]?.label || sub.status} />
-              <Info label="当前套餐" value={`${sub.plan.name} · ${sub.plan.interval === "year" ? "年付" : "月付"} · 每月 ${sub.plan.monthly_credits}`} />
-              <Info label="待生效变更" value={sub.pending_plan ? `下期变更为 ${sub.pending_plan.name}` : "无"} />
-              <Info label="币种 / 下次扣款" value={`${sub.currency}${sub.next_charge_amount != null ? ` / ${sub.next_charge_amount}` : ""}`} />
-              <Info label="当期" value={`${time(sub.current_period_start)} – ${time(sub.current_period_end)}`} />
-              <Info label="Stripe 客户" value={sub.stripe_customer_id || "-"} />
-              <Info label="Stripe 订阅" value={sub.stripe_subscription_id || "-"} />
+              <Info label="用户" value={`${p.nickname || "-"}（${p.user_public_id || "-"}）`} />
+              <Info label="购买 ID" value={p.public_id} />
+              <Info label="状态" value={STATUS_META[p.status]?.label || p.status} />
+              <Info label="当前套餐" value={`${p.plan_name} · ${p.term === "year" ? "年付（12 个月）" : "月付（1 个月）"}`} />
+              <Info label="实付金额" value={money(p.amount, p.currency)} />
+              <Info label="起止时间" value={`${time(p.starts_at)} – ${time(p.ends_at)}`} />
             </div>
-            {sub.dispute_flag && <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">拒付标记：{sub.dispute_note || "已收到拒付通知"}。系统不会自动收回算力，请在 Stripe 后台处理后，按需用余额调整功能人工处理。</div>}
 
-            <div className="mt-6 mb-2 text-sm font-semibold text-gray-900">算力发放记录（{sub.grants.length}）</div>
+            <div className="mb-2 mt-6 text-sm font-semibold text-gray-900">每月发放（{detail.grants.length}）</div>
             <div className="overflow-hidden rounded-xl border">
               <table className="w-full text-sm">
-                <thead className="bg-gray-50 text-xs text-gray-500"><tr><th className="px-3 py-2 text-left">类型</th><th className="px-3 py-2 text-left">套餐</th><th className="px-3 py-2 text-right">算力</th><th className="px-3 py-2 text-left">有效期</th><th className="px-3 py-2 text-left">发放时间</th></tr></thead>
+                <thead className="bg-gray-50 text-xs text-gray-500">
+                  <tr>
+                    <th className="px-3 py-2 text-left">月份</th>
+                    <th className="px-3 py-2 text-left">类型</th>
+                    <th className="px-3 py-2 text-left">套餐</th>
+                    <th className="px-3 py-2 text-right">算力</th>
+                    <th className="px-3 py-2 text-left">有效期</th>
+                    <th className="px-3 py-2 text-left">发放</th>
+                  </tr>
+                </thead>
                 <tbody className="divide-y">
-                  {sub.grants.map((g) => (
-                    <tr key={`${g.kind}-${g.window_start}-${g.created_at}`}>
-                      <td className="px-3 py-2">{g.kind === "upgrade" ? "升级补发" : "每期发放"}</td>
+                  {detail.grants.map((g) => (
+                    <tr key={g.id}>
+                      <td className="px-3 py-2">
+                        {g.month_index}/{g.months}
+                      </td>
+                      <td className="px-3 py-2">{g.kind === "upgrade" ? "升级补发" : "每月发放"}</td>
                       <td className="px-3 py-2">{g.plan_name}</td>
-                      <td className="px-3 py-2 text-right">{g.credits}</td>
-                      <td className="px-3 py-2">{time(g.window_start)} – {time(g.window_end)}</td>
-                      <td className="px-3 py-2">{time(g.created_at)}</td>
+                      <td className="px-3 py-2 text-right">{g.credits.toLocaleString()}</td>
+                      <td className="px-3 py-2">
+                        {time(g.window_start)} – {time(g.window_end)}
+                      </td>
+                      <td className="px-3 py-2">{g.granted_at ? time(g.granted_at) : <span className="text-amber-600">待发放</span>}</td>
                     </tr>
                   ))}
-                  {sub.grants.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-center text-xs text-gray-400">暂无发放记录</td></tr>}
                 </tbody>
               </table>
             </div>
 
-            <div className="mt-6 mb-2 text-sm font-semibold text-gray-900">Stripe 事件（最近 {events.length} 条）</div>
+            <div className="mb-2 mt-6 text-sm font-semibold text-gray-900">支付订单（{detail.orders.length}）</div>
             <div className="overflow-hidden rounded-xl border">
               <table className="w-full text-sm">
-                <thead className="bg-gray-50 text-xs text-gray-500"><tr><th className="px-3 py-2 text-left">事件</th><th className="px-3 py-2 text-left">结果</th><th className="px-3 py-2 text-left">收到时间</th><th className="px-3 py-2 text-left">说明</th></tr></thead>
+                <thead className="bg-gray-50 text-xs text-gray-500">
+                  <tr>
+                    <th className="px-3 py-2 text-left">订单号</th>
+                    <th className="px-3 py-2 text-left">类型</th>
+                    <th className="px-3 py-2 text-left">渠道</th>
+                    <th className="px-3 py-2 text-right">金额</th>
+                    <th className="px-3 py-2 text-left">状态</th>
+                    <th className="px-3 py-2 text-left">支付时间</th>
+                  </tr>
+                </thead>
                 <tbody className="divide-y">
-                  {events.map((e) => (
-                    <tr key={e.event_id}>
-                      <td className="px-3 py-2"><div>{e.type}</div><div className="font-mono text-[10px] text-gray-400">{e.event_id}</div></td>
-                      <td className={`px-3 py-2 ${e.result === "failed" ? "text-red-600" : ""}`}>{EVENT_RESULT[e.result] || e.result}</td>
-                      <td className="px-3 py-2">{time(e.received_at)}</td>
-                      <td className="px-3 py-2 text-xs text-gray-500">{e.error || ""}</td>
+                  {detail.orders.map((o) => (
+                    <tr key={o.order_no}>
+                      <td className="px-3 py-2 font-mono text-xs">{o.order_no}</td>
+                      <td className="px-3 py-2">{ORDER_TYPE[o.order_type] || o.order_type}</td>
+                      <td className="px-3 py-2">{o.channel}</td>
+                      <td className="px-3 py-2 text-right">{money(o.amount, o.currency)}</td>
+                      <td className="px-3 py-2">{ORDER_STATUS[o.status] || o.status}</td>
+                      <td className="px-3 py-2">{time(o.paid_at)}</td>
                     </tr>
                   ))}
-                  {events.length === 0 && <tr><td colSpan={4} className="px-3 py-6 text-center text-xs text-gray-400">暂无事件</td></tr>}
                 </tbody>
               </table>
             </div>

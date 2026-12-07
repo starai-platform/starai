@@ -8,7 +8,7 @@ import { api, hasUserSession } from "@/lib/api";
 import { useNotificationPolling } from "@/hooks/useNotificationPolling";
 import { useNotificationStore } from "@/store/notifications";
 import { useI18n } from "@/i18n/I18nProvider";
-import { notificationTitle } from "@/lib/notificationText";
+import { notificationContent, notificationTitle } from "@/lib/notificationText";
 
 interface NotificationItem {
   id: number;
@@ -21,7 +21,7 @@ interface NotificationItem {
 }
 
 export function NotificationBell() {
-  const { t, formatDate } = useI18n();
+  const { t, formatDate, locale } = useI18n();
   const router = useRouter();
   const unread = useNotificationStore((s) => s.unread);
   const decrementUnread = useNotificationStore((s) => s.decrementUnread);
@@ -133,7 +133,7 @@ export function NotificationBell() {
                     {!n.is_read && <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />}
                     <div className="min-w-0 flex-1 overflow-hidden">
                       <div className="break-words text-sm text-gray-800 [overflow-wrap:anywhere] dark:text-gray-100">{notificationTitle(t, n.title, n.type)}</div>
-                      <div className="mt-0.5 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-gray-500 [overflow-wrap:anywhere] dark:text-gray-400">{n.content}</div>
+                      <div className="mt-0.5 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-gray-500 [overflow-wrap:anywhere] dark:text-gray-400">{notificationContent(t, n.content, n.type, locale)}</div>
                       <div className="mt-1 text-[10px] text-gray-400">{formatDate(n.created_at)}</div>
                     </div>
                   </div>

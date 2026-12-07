@@ -58,7 +58,7 @@ import { useNotificationStore } from "@/store/notifications";
 import { WorkbenchUserMenu } from "@/components/WorkbenchUserMenu";
 import { UILanguageSelector } from "@/components/UILanguageSelector";
 import { useI18n } from "@/i18n/I18nProvider";
-import { notificationTitle } from "@/lib/notificationText";
+import { notificationContent, notificationTitle } from "@/lib/notificationText";
 import { CATEGORY_TAG, MODEL_ICONS } from "./categoryMeta";
 import { SchemaForm, schemaDefaults, schemaProperties } from "./SchemaForm";
 import { BottomBar, ChatTopTools, type BottomBarState } from "./BottomBar";
@@ -2416,7 +2416,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                         <div className="min-w-0 flex-1 overflow-hidden">
                           <div className="text-sm text-gray-800 dark:text-gray-100 break-words [overflow-wrap:anywhere]">{notificationTitle(t, n.title, n.type)}</div>
                           <div className="text-[12px] text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere]">
-                            {n.content}
+                            {notificationContent(t, n.content, n.type)}
                           </div>
                           <div className="text-[10px] text-gray-400 mt-1">
                             {new Date(n.created_at).toLocaleString()}

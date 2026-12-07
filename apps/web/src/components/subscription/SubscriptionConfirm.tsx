@@ -4,49 +4,124 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
-import { addInterval, formatPlanAmount, planPrice, taxIncluded, type PlanCurrency, type SubscriptionPlan } from "./types";
+import {
+  formatPlanAmount,
+  formatPlanTime,
+  termPrice,
+  type PaymentConfig,
+  type PlanOrder,
+  type PlanTerm,
+  type PurchasePreview,
+  type SubscriptionPlan,
+  type UpgradeQuote,
+} from "./types";
+
+export type ConfirmTarget =
+  | { kind: "buy"; plan: SubscriptionPlan; term: PlanTerm }
+  | { kind: "upgrade"; plan: SubscriptionPlan; quote: UpgradeQuote; currentName: string };
 
 /**
- * Final confirmation before payment (Japanese Specified Commercial Transactions Act):
- * amount, billing cycle, automatic renewal, next charge date and how to cancel.
- * Payment only starts after the user confirms here.
+ * Final confirmation before payment: what is bought, the amount, when it runs, how the
+ * credits are granted, and that it neither renews automatically nor can be cancelled.
+ * The payment order is only created after the user confirms here.
  */
-export function SubscriptionConfirm({ plan, currency, onClose }: { plan: SubscriptionPlan; currency: PlanCurrency; onClose: () => void }) {
-  const { td, locale, formatDate, formatNumber } = useI18n();
+export function SubscriptionConfirm({
+  target,
+  currency,
+  preview,
+  payment,
+  onClose,
+  onPaid,
+}: {
+  target: ConfirmTarget;
+  currency: string;
+  preview: PurchasePreview | null;
+  payment: PaymentConfig | null;
+  onClose: () => void;
+  onPaid: (order: PlanOrder) => void;
+}) {
+  const { td, locale, formatNumber } = useI18n();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const price = planPrice(plan, currency);
-  if (!price) return null;
+  const time = (value: string) => formatPlanTime(value, locale);
+  const money = (value: number) => formatPlanAmount(value, currency, locale);
 
-  const cycle = plan.interval === "year" ? td("subscription.interval.year", "年付") : td("subscription.interval.month", "月付");
-  const amount = `${formatPlanAmount(price.unit_amount, currency, locale)}${plan.interval === "year" ? td("subscription.perYear", "/年") : td("subscription.perMonth", "/月")}`;
-  const tax = taxIncluded(price) ? td("subscription.taxIncluded", "含税") : td("subscription.taxExcluded", "不含税");
+  let title: string;
+  let rows: Array<[string, string]>;
+  const notes: string[] = [];
+  if (target.kind === "buy") {
+    const price = termPrice(target.plan, target.term);
+    if (price == null) return null;
+    const start = preview?.starts_at || new Date().toISOString();
+    const end = preview ? (target.term === "year" ? preview.year_ends_at : preview.month_ends_at) : "";
+    title = td("subscription.confirm.title", "确认购买");
+    rows = [
+      [td("subscription.confirm.plan", "套餐"), target.plan.name],
+      [
+        td("subscription.confirm.term", "购买时长"),
+        target.term === "year" ? td("subscription.confirm.termYear", "年付（12 个月）") : td("subscription.confirm.termMonth", "月付（1 个月）"),
+      ],
+      [td("subscription.confirm.amount", "金额"), money(price)],
+      [
+        td("subscription.confirm.period", "生效时间"),
+        end ? td("subscription.confirm.periodValue", "{start} 至 {end}", { start: time(start), end: time(end) }) : time(start),
+      ],
+      [td("subscription.confirm.credits", "每月算力"), td("subscription.monthlyCredits", "每月 {credits} 算力", { credits: formatNumber(target.plan.monthly_credits) })],
+      [
+        td("subscription.confirm.grant", "发放方式"),
+        target.term === "year"
+          ? td("subscription.confirm.grantYear", "第 1 个月付款后立即发放，之后每个月开始时自动发放")
+          : td("subscription.confirm.grantMonth", "付款后立即发放"),
+      ],
+    ];
+    if (preview?.extends) notes.push(td("subscription.confirm.extendsNote", "这次购买在你当前的套餐到期后才开始；第 1 个月的算力付款后立即到账。"));
+    notes.push(td("subscription.confirm.noAutoRenew", "不会自动续费，到期后需要再次购买；到期前 3 天会发送站内提醒。"));
+    notes.push(td("subscription.confirm.creditsNote", "套餐算力当月有效，不结转到下个月，并且优先于其他算力使用。"));
+  } else {
+    const quote = target.quote;
+    title = td("subscription.confirm.upgradeTitle", "确认升级");
+    rows = [
+      [td("subscription.confirm.currentPlan", "当前套餐"), target.currentName],
+      [td("subscription.confirm.upgradeTo", "升级到"), target.plan.name],
+      [td("subscription.confirm.amount", "金额"), money(quote.amount)],
+      [
+        td("subscription.confirm.upgradeCredits", "立即补发"),
+        td("subscription.confirm.upgradeCreditsValue", "{credits} 算力，有效期至 {date}", { credits: formatNumber(quote.credits_now), date: time(quote.window_end) }),
+      ],
+    ];
+    if (quote.remaining_months > 1) {
+      rows.push([
+        td("subscription.confirm.upgradeRemaining", "之后的月份"),
+        td("subscription.confirm.upgradeRemainingValue", "之后 {months} 个月每月 {credits} 算力", {
+          months: quote.remaining_months - 1,
+          credits: formatNumber(quote.monthly_credits),
+        }),
+      ]);
+    }
+    notes.push(td("subscription.confirm.upgradeNote", "升级立即生效：按剩余月数补差价，当月补发两档的算力差额；已排队的其他购买不受影响。"));
+  }
+  notes.push(td("subscription.confirm.noRefund", "付款后立即生效，不支持取消或退款。"));
+  if (payment?.payment_mock_mode) notes.push(td("subscription.mockNotice", "当前为开发环境的模拟支付，确认后立即生效，不会真实扣款。"));
 
   const pay = async () => {
     setSubmitting(true);
     setError("");
     try {
-      const result = await api<{ checkout_url: string }>("/api/subscriptions/checkout", {
-        method: "POST",
-        body: JSON.stringify({ plan_code: plan.code, currency }),
-      });
-      window.location.assign(result.checkout_url);
+      const channel = payment?.payment_provider || "mock";
+      const order =
+        target.kind === "buy"
+          ? await api<PlanOrder>("/api/subscriptions/orders", { method: "POST", body: JSON.stringify({ plan_code: target.plan.code, term: target.term, channel }) })
+          : await api<PlanOrder>("/api/subscriptions/upgrade-orders", { method: "POST", body: JSON.stringify({ plan_code: target.plan.code, channel }) });
+      if (order.status === "pending" && order.checkout_url) {
+        window.location.assign(order.checkout_url);
+        return;
+      }
+      onPaid(order);
     } catch (err) {
       setError(err instanceof Error ? err.message : td("subscription.actionFailed", "操作失败"));
       setSubmitting(false);
     }
   };
-
-  const rows: Array<[string, string]> = [
-    [td("subscription.confirm.plan", "套餐"), plan.name],
-    [td("subscription.confirm.amount", "金额"), `${amount} (${tax})`],
-    [td("subscription.confirm.cycle", "计费周期"), cycle],
-    [
-      td("subscription.confirm.credits", "每月发放算力"),
-      `${formatNumber(plan.monthly_credits)}${plan.interval === "year" ? ` · ${td("subscription.yearlyNote", "年付按月发放，共 12 次")}` : ""}`,
-    ],
-    [td("subscription.confirm.nextCharge", "下次扣款日"), formatDate(addInterval(new Date(), plan.interval))],
-  ];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" onClick={submitting ? undefined : onClose}>
@@ -59,7 +134,7 @@ export function SubscriptionConfirm({ plan, currency, onClose }: { plan: Subscri
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h3 id="subscription-confirm-title" className="text-lg font-semibold">{td("subscription.confirm.title", "确认订阅")}</h3>
+          <h3 id="subscription-confirm-title" className="text-lg font-semibold">{title}</h3>
           <button type="button" onClick={onClose} disabled={submitting} aria-label={td("subscription.confirm.back", "返回")} className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 dark:hover:bg-white/10">
             <X size={18} />
           </button>
@@ -73,9 +148,9 @@ export function SubscriptionConfirm({ plan, currency, onClose }: { plan: Subscri
           ))}
         </dl>
         <ul className="mt-4 space-y-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
-          <li>{td("subscription.confirm.autoRenew", "订阅会在每个计费周期结束时自动续费并扣款，直到你取消为止。")}</li>
-          <li>{td("subscription.confirm.cancelHow", "解约方式：可随时在「我的订阅」中取消，取消后不再续费，当期权益保留到期末。")}</li>
-          <li>{td("subscription.confirm.creditsNote", "订阅算力当月有效，不结转到下个月。")}</li>
+          {notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
         </ul>
         {error && <div className="mt-4 rounded-xl border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-600">{error}</div>}
         <div className="mt-5 flex gap-2">
@@ -83,7 +158,7 @@ export function SubscriptionConfirm({ plan, currency, onClose }: { plan: Subscri
             {td("subscription.confirm.back", "返回")}
           </button>
           <button type="button" onClick={pay} disabled={submitting} data-testid="subscription-pay" className="flex-1 rounded-xl bg-gray-950 py-2.5 text-sm font-semibold text-white hover:bg-gray-800 disabled:opacity-60 dark:bg-white dark:text-gray-950">
-            {submitting ? td("subscription.confirm.redirecting", "正在跳转到支付页面…") : td("subscription.confirm.pay", "确认并支付")}
+            {submitting ? td("subscription.confirm.processing", "正在处理…") : td("subscription.confirm.pay", "确认并支付")}
           </button>
         </div>
       </div>

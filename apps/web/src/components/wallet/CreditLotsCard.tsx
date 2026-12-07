@@ -25,7 +25,7 @@ export type CreditSummary = {
 };
 
 const SOURCE_FALLBACK: Record<string, string> = {
-  subscription: "订阅",
+  subscription: "包月套餐",
   package: "充值包",
   signup_bonus: "注册赠送",
   card: "卡密",
@@ -60,7 +60,7 @@ export function CreditLotsCard({ refreshKey }: { refreshKey?: number }) {
     <div className="soft-card mb-6 p-5" data-testid="credit-lots-card">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm font-semibold text-gray-900 dark:text-gray-100">{td("wallet.credits.title", "可用算力明细")}</div>
-        <div className="text-xs text-gray-400">{td("wallet.credits.order", "扣点顺序：订阅算力优先，其次按到期时间先后，永不过期的最后使用")}</div>
+        <div className="text-xs text-gray-400">{td("wallet.credits.order", "扣点顺序：包月套餐算力优先，其次按到期时间先后，永不过期的最后使用")}</div>
       </div>
       {sources.length === 0 && summary.debt <= 0 ? (
         <div className="text-sm text-gray-400">{td("wallet.credits.empty", "暂无可用算力")}</div>

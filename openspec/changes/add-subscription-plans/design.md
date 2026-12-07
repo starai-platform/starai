@@ -1,136 +1,120 @@
-# Design：订阅套餐
+# Design：包月套餐
 
 ## Context
 
-动机和范围见 `proposal.md`。现状中影响设计的约束：
+动机和范围见 `proposal.md`，需求见 `specs/subscription-billing/spec.md`。现状中影响设计的约束：
 
-- **Stripe 接入方式**：现在只有一次性付款。`service/payment_stripe.go` 直接用 HTTP 调用 Stripe API（没有引入 SDK），API 地址可配置（`stripeAPIBase`，测试时可以指向模拟服务）。Webhook 统一走 `POST /api/payment/webhooks/stripe`，现在只处理 `checkout.session.completed` 和 `checkout.session.async_payment_succeeded`。
-- **支付配置**：`PaymentProviderConfig` 只有一个币种 `Currency`；充值套餐表 `payment_packages` 只有一个金额。
-- **订单**：`orders` 表的到账逻辑在 `completeOrder` 中，按订单号幂等。
-- **依赖账本**：订阅依赖 `add-credit-lots` 提供的 `Grant`（入账，带来源 subscription、有效期、业务单号，幂等）和 `VoidLot`（提前作废），以及 worker 中可复用的 asynq 定时调度器。
-- **不做退款、拒付和宽限期**（见 proposal）。
+- **一次性支付**：`PaymentService` 创建订单（`orders`），支持 Stripe（Checkout `mode=payment`，用 `price_data` 直接传金额）、PayPal、通用支付三种渠道。三种渠道的付款通知都进入 `completeOrder`，按订单号加行锁、幂等入账。开发环境（`APP_ENV` 为 development、local、test）可以走模拟支付，订单创建后直接标记已付。
+- **币种**：订单使用平台支付币种 `payment_currency`；Stripe 按币种的小数位换算最小单位，金额精度不符时拒绝下单。
+- **账本**（`add-credit-lots`）：`billing.GrantTx` 在调用方的事务中入账，支持来源 `subscription`、有效期和发放键（幂等）；批次到期由 Worker 的过期任务处理。
+- **站内通知**：`notifications` 表；前端按标题或类型映射到多语言文案，内容原样显示。
+- **历史**：本变更最初按 Stripe Billing 自动续费实现。2026-12-07 产品确认改为手动购买（见文末"历史"），相关代码都未推送，可以直接重写。
 
 ## Goals / Non-Goals
 
 **Goals：**
-- Stripe 作为扣款和计费周期的唯一依据，平台通过 Webhook 同步状态，并据此发点。
-- 事件重复、乱序、延迟到达时，状态和发点结果都正确，不重发、不漏发。
-- 订阅和现有的一次性充值共用同一个 Stripe 账号和 Webhook 端点，互不影响。
+- 套餐的购买和升级完全复用现有订单和支付渠道，不引入新的外部配置。
+- 付款完成、按月发放、升级都在单个数据库事务内完成；付款通知重复、任务重复运行或多实例同时运行都不会重复发放。
 
 **Non-Goals：**
-- 不引入 Stripe SDK，延续现有的 HTTP 调用方式。
-- 不做 Stripe Tax 和销售税计算。价格是否含税，在 Stripe Price 上设置（见 D2）。
-- 不支持一个用户同时有多个订阅。
+- 自动续费、周期扣款、取消和退款。
+- 多币种。
+- 套餐订单触发充值推荐奖励（见 Open Questions）。
 
 ## Decisions
 
-### D1. Stripe 为准，平台镜像状态，由"账单已付"事件触发发点
+### D1. 复用订单：增加订单类型
 
-- 首次订阅通过 Checkout Session（`mode=subscription`）完成；后续续费、升级、降级、取消都以 Stripe 上的订阅对象为准。
-- 收到任何订阅相关事件后，平台**都回查 Stripe 获取订阅的最新状态**再更新本地记录，而不是只依赖事件里的内容。这样乱序到达的事件不会把状态改错。
-- 只有 `invoice.paid` 会触发发点，并按 `billing_reason` 区分：
-  - `subscription_create` 或 `subscription_cycle`：发放当期算力；
-  - `subscription_update`：处理升级，补发差额（见 D5）。
-- 备选：在 `checkout.session.completed` 或 `customer.subscription.updated` 时发点。但这两个事件不代表钱已经收到（可能是 incomplete 状态），否决。
+- `orders` 增加：`order_type`（`recharge`、`plan`、`plan_upgrade`，默认 `recharge`）、`subscription_plan_id`、`plan_term`、`subscription_purchase_id`（升级的目标购买）、`plan_from_month`（升级从第几个月开始）、`plan_credits_delta`（升级每月补的算力）。
+- 下单时金额由服务端按套餐配置计算，不读取客户端金额，也不受充值金额上下限限制。
+- Stripe Checkout 和 PayPal 的商品名为"套餐名 + 时长"。返回地址：能确定站点地址时（`BASE_URL`，或请求的 Origin）改为 `/app/subscription?order_no=...`，否则沿用支付配置中的返回地址。
+- `completeOrder` 锁定订单后按类型分支：`recharge` 走原逻辑；`plan`、`plan_upgrade` 在同一个事务中调用套餐服务生效。订单已经是已付时直接返回成功。
+- 开发环境的模拟支付：和充值一样，下单即付款，并在同一个事务中生效。
+- **备选**：单独建套餐订单表。否决：要为三种支付渠道重复实现下单和回调。
 
-### D2. 套餐与价格：价格在 Stripe 后台建，平台只填 Price ID，点数在平台配置
+### D2. 数据表
 
-- **`subscription_plans`**：`code`、名称、档位（`tier_rank`，数字越大档位越高，用来判断升级还是降级）、计费周期（month、year）、**每月发放的算力数量**（管理平台配置）、上下架、排序。
-- **`subscription_plan_prices`**：`plan_id`、币种（JPY、USD）、`stripe_price_id`。管理员先在 Stripe 后台建好 Price，再把 Price ID 填进平台。保存时平台调用 Stripe 校验：Price 存在、币种一致、周期一致、是循环计费的 Price；并把金额读回来，用于价格页展示。
-- **为什么**：Stripe 的 Price 建好后不能修改，日元含税、美元不含税这类税务设置（`tax_behavior`）也在 Price 上，在 Stripe 后台建最直观，平台不用重复实现这套逻辑。
-- **备选**：在平台填金额，由平台调用 API 自动创建 Price。这样要处理"改价就要建新 Price、旧订阅怎么办"等问题，代码更多，以后需要时再做。
-- **修改点数**：只影响之后的发点，已经发出的批次不变（与 proposal 一致）。
-- **调价（实现中补充）**：价格表增加 `is_current`。管理员把某币种换成新的 Price ID 时，旧价格不删除，只标记为非当前：新购买只用当前价格；老订阅继续按旧价格续费，续费账单的 Price ID 仍能对应到这个套餐并照常发点。订阅表记录它在 Stripe 上实际使用的 `stripe_price_id`，"下次扣款金额"按实际价格显示。产品规划中有"公测 4 周后调价"的预案，所以这一点必须支持。
+- **`subscription_plans`**：`code`、名称、说明、`tier_rank`（数字越大档位越高）、`monthly_credits`、`monthly_price`、`annual_price`（可空，空表示不提供年付）、上下架、排序。
+- **`subscription_purchases`**：每次付款成功的购买一条：用户、当前套餐（升级后变化）、`term`（month、year）、`months`（1 或 12）、订单号、金额、币种、`starts_at`、`ends_at`、`reminded_at`。
+- **`subscription_grants`**：每个月一条（购买时一次生成 1 条或 12 条），升级补发也各记一条。字段：购买、月序号、类型（month、upgrade）、套餐、算力、`window_start`、`window_end`、`grant_key`（唯一）、`granted_at`（为空表示待发放）、账本批次 ID、来源订单号。
+- 购买的状态不落库，按时间计算：`starts_at` 晚于现在为排队中，`ends_at` 早于或等于现在为已结束，其余为生效中。
 
-### D3. 订阅与发点记录
+### D3. 生效和顺延
 
-- **`subscriptions`**：`user_id`、`plan_id`（当前生效的套餐）、`pending_plan_id`（降级时，下期生效的套餐）、币种、`stripe_customer_id`、`stripe_subscription_id`（唯一）、状态、`current_period_start`、`current_period_end`、`cancel_at_period_end`、时间戳。
-- **状态**：
-  - `incomplete`：结账未完成；
-  - `active`：生效中；
-  - `suspended`：续费扣款失败，停用；
-  - `canceled`：已申请取消，当期仍然有效；
-  - `expired`：已结束。
-- **每个用户最多一个**状态为 `incomplete`、`active`、`suspended` 或 `canceled` 的订阅，用部分唯一索引保证。
-- **`subscription_grants`**：`subscription_id`、`grant_key`（发点批次键，例如 `in_xxx:m1` 表示某张账单的第 1 个月，或 `in_xxx:upgrade`）、类型（period、upgrade）、算力数量、批次窗口的起止时间、对应的账本批次 ID。`grant_key` 唯一，并同时作为 `Grant` 的业务单号，确保不会重复发点。
-- **`stripe_events`**：`event_id` 唯一、类型、收到时间、处理时间、处理结果。用于去重和后台排查。
-- **`users.stripe_customer_id`**：每个用户在 Stripe 中只有一个 Customer，订阅和以后的支付都复用它。
+- 付款完成时，在事务内锁定该用户（`users` 行锁），开始时间 = max(现在, 该用户所有购买中最晚的 `ends_at`)。两笔购买同时完成时，行锁保证它们依次顺延，不会重叠。
+- 月份窗口：第 k 个月为 [开始 + (k−1) 个月, 开始 + k 个月)，按开始日对齐，月底取当月最后一天（复用已实现的 `addMonthsClamped`）。
+- 第 1 个月在事务内立即发放，批次有效期为第 1 个月的窗口结束；其余月份写入待发放记录。
 
-### D4. 发点窗口：月付按周期，年付按月
+### D4. 按月发放任务
 
-- **月付**：`invoice.paid` 到达时，发放当月套餐的每月算力，有效期到本期结束（`current_period_end`）。
-- **年付**：`invoice.paid` 到达时，立即发放第 1 个月的算力，有效期到"周期开始 + 1 个月"。第 2 到第 12 个月由定时任务按月补发：任务每小时扫描一次（实现中放在 API 进程，见下方"实现说明"），找出生效中的年付订阅中"本月窗口已经开始但还没发放"的记录并发放。每个窗口的 `grant_key` 固定为 `<账单号>:m<序号>`。月份按自然日对齐，遇到月底没有对应日期时，取当月最后一天。
-- 订阅为 `suspended` 或 `expired` 时，定时任务不发放。
+- API 进程每 5 分钟运行一次：取 `granted_at` 为空、`window_start` 不晚于现在的记录（`FOR UPDATE SKIP LOCKED`，每次最多 500 条），逐条入账并写 `granted_at`。
+- 批次有效期为 `window_end`。如果服务停机太久、窗口在发放时已经结束，有效期延长到发放后 24 小时，避免已付费的算力直接作废。
+- 发放键为 `plan:<购买ID>:m<k>`，写入账本时再加前缀；任务重复运行或多实例同时运行都不会重复发放。
+- 放在 API 进程的原因：发放使用 `billing.GrantTx` 等 Go 代码，而 Worker 是独立的 Go 模块。账本过期仍由 Worker 处理。
 
-### D5. 升级：立即生效、立即收费、补发差额
+### D5. 升级
 
-- 平台调用 Stripe 更新订阅的价格，参数为 `proration_behavior=always_invoice`（立即按比例开出补差价的账单）和 `payment_behavior=pending_if_incomplete`（补差价扣款失败时，订阅保持不变）。
-- 补差价的 `invoice.paid`（`billing_reason=subscription_update`）到达后：把 `plan_id` 切换到新套餐，补发差额 = 新套餐每月算力 − 旧套餐每月算力（小于等于 0 时不补发）。补发的批次有效期，与当前这个月的发点窗口结束时间相同。
-- 扣款失败时，订阅不变，提示用户支付失败，不补发。
-- **只允许在同一计费周期内升降档**，例如月付 Basic 升到月付 Pro。月付和年付之间的切换，按降级的方式处理（D6），在下一期生效，不补发差额。原因：跨周期切换的差价和发点窗口都会变化，规则复杂，规划里也没有这个要求。
+- 当前月份：该用户 `window_start` ≤ 现在 < `window_end` 的 month 记录。它所属的购买就是升级对象；没有当前月份时不能升级。
+- 校验：目标套餐已上架、档位更高；年付购买的目标套餐必须有年付价格；费用和每月差额算力都必须大于 0。
+- 费用 = (目标价格 − 原套餐价格) × 剩余月数 ÷ 购买月数，剩余月数 = 购买月数 − 当前月序号 + 1。月付用月付价格，年付用年付价格，都取下单时的现行价格；原套餐缺少对应价格时（例如年付价格已被清空），用这笔购买的实付金额代替。结果按币种的小数位四舍五入（JPY 为整数）。
+- 每月差额算力 = 目标套餐每月算力 − 当前月份的算力，下单时记入订单（`plan_credits_delta`）。付款确认时按订单记录执行，不受期间改价影响。
+- 付款确认时，从 `plan_from_month` 起的每个月：
+  - 已发放的月份：补发差额（类型 upgrade），有效期为该月结束；
+  - 待发放的月份：算力加上差额，套餐改为目标套餐。
+  - 购买的当前套餐改为目标套餐；其他购买不变。
+- **延迟到账**（例如便利店付款几天后才确认）：确认时如果某个已发放的月份已经结束，它的补发有效期延长到这笔购买下一个未结束月份的结束时间；购买已经全部结束时，延长到确认后 1 个月。
+- 同一笔购买付了两个升级订单：每个订单按自己的记录补发，用户付几次得几次，不做退款。
 
-### D6. 降级：下期生效
+### D6. 到期提醒
 
-- 平台用 **Stripe Subscription Schedule** 安排下期变更（实现中由"直接改价格 + `proration_behavior=none`"调整而来）：第 1 阶段保持当前价格到本期结束，第 2 阶段从下一期开始使用新价格，之后释放计划（`end_behavior=release`）。不补差也不退款。
-  - 调整原因：直接修改订阅价格时，如果计费周期也变了（月付和年付互切），Stripe 会重置计费周期并立即开出账单，无法做到"下期生效"；用 Schedule 后降级和切换周期走同一条路径。
-- 平台把新套餐记到 `pending_plan_id`，并记录 `stripe_schedule_id`；当期的 `plan_id` 和算力不变。下一张 `subscription_cycle` 账单的 `invoice.paid` 到达时，按账单上的价格切换 `plan_id` 并清空 `pending_plan_id`，再按新套餐发点。
-- 下期生效前，用户可以撤销降级：释放 Schedule（订阅保持当前价格），并清空 `pending_plan_id`。升级或取消时如有未生效的 Schedule，先释放它。
+- 在 D4 的同一个任务中：找出 `ends_at` 在未来 3 天内、`reminded_at` 为空、并且该用户没有更晚结束的购买的记录，写一条站内通知并设置 `reminded_at`（同一事务，条件更新保证只发一次）。
+- 通知类型为 `plan_expiring`，内容记录套餐名和到期时间（JSON）；前端按类型显示本地化的标题和内容，按用户所在时区显示时间。
+- 购买成功和升级成功也各发一条站内通知，代替原来的"充值成功"通知。
 
-### D7. 续费失败（无宽限期）与恢复
+### D7. 接口
 
-- 收到 `invoice.payment_failed`（续费账单）时，订阅改为 `suspended`，不发放新一期的算力。上一期的批次按原来的有效期自然过期。
-- Stripe 后台的自动重试（Smart Retries）之后扣款成功的话，`invoice.paid` 到达，平台把订阅恢复为 `active` 并发放当期算力，流程和正常续费一样。
-- Stripe 重试全部失败后取消订阅时，收到 `customer.subscription.deleted`，订阅改为 `expired`。
-- 平台不做任何重试或宽限计时。重试次数和最终取消策略，在 Stripe 后台配置。
+- **用户端**：
+  - `GET /api/subscription-plans`：公开，上架套餐和平台支付币种。
+  - `GET /api/subscriptions/me`：当前月份、整体到期日、排队的购买、待发放计划、购买和发放记录、购买预览日期（月付和年付的起止时间）、各更高档位的升级报价。
+  - `POST /api/subscriptions/orders`：购买（套餐、月付或年付）。
+  - `POST /api/subscriptions/upgrade-orders`：升级（目标套餐）。
+  - 订单状态沿用 `GET /api/payment/orders/:order_no`。
+- **管理端**：
+  - `GET`、`POST /admin/api/subscription-plans`：保存需要超级管理员，并记录操作日志。
+  - `GET /admin/api/subscriptions`：购买记录，按状态筛选、分页。
+  - `GET /admin/api/subscriptions/:id`：详情，包括每月发放和相关订单。
 
-### D8. 取消与到期
+### D8. 前端
 
-- 用户在"我的订阅"页取消时，平台调用 Stripe 设置 `cancel_at_period_end=true`，订阅改为 `canceled`，当期权益和算力保留到期末。到期前可以撤销取消。
-- 收到 `customer.subscription.deleted` 时，订阅改为 `expired`，并对该订阅所有还有余额的批次调用 `VoidLot`。正常情况下这些批次此时已经过期，这一步只是兜底。
+- **包月套餐页**：月付和年付切换，年付显示节省比例。已有套餐时，按钮显示"购买（从某日起生效）"；更高档位另外显示"立即升级"和费用。确认框展示 spec 要求的内容。
+- **我的套餐页**：内容见 spec。从支付页返回时带 `order_no`，页面轮询订单状态，已付后刷新。
+- 菜单和页面标题为"包月套餐""我的套餐"；去掉自动续费、取消、管理支付方式相关的文案。
 
-### D9. 和现有一次性支付共用 Webhook
+### D9. 和账本的对接
 
-- 继续使用同一个端点和同一个签名密钥。先验签，然后按 `event.id` 在 `stripe_events` 中去重，再按事件类型分发：
-  - `checkout.session.*` 且 `mode=payment`：走现有的一次性充值逻辑，不做改动；
-  - `checkout.session.completed` 且 `mode=subscription`：把订阅和平台用户关联起来（通过 `client_reference_id` 找到平台的订阅申请记录）；
-  - `invoice.paid`、`invoice.payment_failed`、`customer.subscription.updated`、`customer.subscription.deleted`：交给订阅服务处理。
-- 处理失败时返回非 2xx，让 Stripe 重试；同一事件重复投递时，直接返回成功。
+- 入账使用 `billing.GrantTx`，来源 `subscription`；交易类型 `subscription_grant`（每月发放）和 `subscription_upgrade`（升级补发）。消费顺序、到期和退回规则沿用 `add-credit-lots`。
 
-### D10. 用户端流程与 Customer Portal
+### 历史：从 Stripe Billing 改为手动购买
 
-- **价格页**：列出上架的套餐，用户可以切换 JPY 或 USD 查看价格。
-- **订阅确认页**：在平台内展示金额、周期、自动续费、下次扣款日、解约方式（满足特商法"最终确认"的要求），用户确认后才跳转到 Stripe Checkout。
-- **我的订阅**：显示当前档位、状态、下次扣款日、待生效的降级；提供升级、降级、取消、撤销按钮，都由平台调用 Stripe。"管理支付方式"跳转到 Stripe Customer Portal。
-- **Customer Portal 配置**：只开放修改支付方式和查看账单，关闭套餐切换和取消。这样所有订阅变更都经过平台，确保升级补发等规则被执行。
-
-### D11. 和账本的对接
-
-只使用两个接口：`Grant(user, amount, source=subscription, expires_at, ref=grant_key)` 和 `VoidLot(lot_id)`。实现时 `add-credit-lots` 已经完成，所以订阅服务直接使用真实账本（`billing.GrantTx` 在订阅的同一个事务中入账），测试也跑在真实账本上，不再需要假实现。
-
-### 实现说明（与原设计的差异）
-
-1. **定时任务放在 API 进程**：年付按月发点、漏发核对、清理超时结账由 API 进程每小时运行一次（`cmd/api/main.go` 的 `startSubscriptionReconciler`），而不是放在 Worker。原因：Stripe 客户端和订阅服务都在 API 模块中，Worker 是独立的 Go 模块，放在 Worker 需要复制一份 Stripe 逻辑。账本过期任务仍在 Worker（D6 of add-credit-lots）。
-2. **降级和切换周期改用 Subscription Schedule**（见 D6）。
-3. **价格历史**（见 D2）。
-4. **直接使用真实账本**（见 D11）。
-5. **结账返回地址**：优先使用 `BASE_URL`；未配置时使用请求来源（Origin），取消后返回 `/app/plans`。
+- 原方案使用 Stripe Billing 自动续费：Price ID、订阅事件 Webhook、Subscription Schedule、Customer Portal、每小时对账。2026-12-07 产品确认"包月套餐不一定要用 Stripe 订阅，用户每月登录支付"，因此整体改为本方案。
+- 删除：Stripe 订阅客户端、订阅 Webhook 分支、对账任务，以及 `subscription_plan_prices`、`stripe_events`、`users.stripe_customer_id` 等表和字段。
+- 保留复用：`addMonthsClamped`、发放记录、账本对接方式和页面框架。
 
 ## Risks / Trade-offs
 
-- [Webhook 丢失或长时间延迟，导致漏发点] → 定时任务（复用 D4 的每小时扫描）同时对账：生效中的订阅，如果当期还没有发点记录，就回查 Stripe 最新的已付账单并补发；后台订阅详情可以手动触发"重新同步"。
-- [管理员填错 Stripe Price ID，或填了一次性付款的 Price] → 保存时调用 Stripe 校验币种、周期和循环计费类型，不符合就拒绝保存。
-- [不处理退款和拒付，用户退款后还能继续用已发放的算力] → 已在 proposal 中接受；Stripe 的 `charge.dispute.created` 事件只记录到 `stripe_events` 并在后台标记，不做自动处理。
-- [同一个用户在两个浏览器窗口重复下单] → 发起结账时，如果已有 `incomplete` 或生效中的订阅就拒绝；部分唯一索引兜底；Checkout Session 使用幂等键。
-- [Stripe Customer 的币种在首次付款后就固定了，用户之后不能换币种订阅] → 价格页和确认页按用户已有的 Customer 币种限制可选币种，并给出提示。
+- [没有自动续费，续费率可能偏低] → 到期前 3 天站内提醒；页面突出显示到期日和续费入口。
+- [延迟到账的升级订单] → 见 D5。
+- [同一用户同时完成两笔购买] → 用户行锁保证依次顺延，不会重叠。
+- [支付渠道的付款通知丢失] → 与充值相同，依赖支付渠道的重试；未付款的套餐订单不会生效。
+- [平台支付币种以后变更] → 订单和购买记录保存当时的币种；套餐价格只是数字，改币种时需要管理员同时调整价格。
+- [年付一次收取 12 个月的费用，算力按月发放] → 与产品确认一致；用户端和后台都能看到发放计划。
 
 ## Migration Plan
 
-1. 新增迁移（编号接在 `add-credit-lots` 之后）：建 `subscription_plans`、`subscription_plan_prices`、`subscriptions`、`subscription_grants`、`stripe_events` 五张表；`users` 增加 `stripe_customer_id`；附带 down 脚本；更新 `checksums.sha256`。
-2. 在 Stripe 测试模式下：建好 Products 和 Prices（JPY 和 USD，月付和年付）；配置 Customer Portal；在 Webhook 端点上勾选新增的事件类型。
-3. 后台录入套餐、Price ID 和每月算力数量。
-4. 上线顺序：`add-credit-lots` 先上线 → 部署本变更 → 在 Stripe 测试模式下端到端验收 → 切换到正式密钥。
-5. 回滚：订阅入口可以通过下架所有套餐关闭；迁移的 down 脚本删除表和字段。项目尚未上线，没有需要保留的生产数据。
+1. 重写迁移 158（尚未推送）：建 `subscription_plans`、`subscription_purchases`、`subscription_grants`；`orders` 增加套餐相关字段；附带 down 脚本；更新 `checksums.sha256`。已经执行过旧版 158 的本地库：先执行旧版的 down 脚本并删除迁移记录，再执行新版。
+2. 部署后在后台录入套餐和价格。
+3. 回滚：下架所有套餐即可关闭入口；down 脚本删除新增的表和字段。项目尚未上线，没有需要保留的数据。
 
 ## Open Questions
 
-- Stripe 后台的自动重试次数和最终取消策略：属于 Stripe 后台配置，不影响平台的设计和任务。
+- 套餐订单是否也触发充值推荐奖励：本变更暂不触发；以后需要时单独调整，不影响本设计。

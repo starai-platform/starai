@@ -28,11 +28,14 @@ export default function PlansPage() {
   const [cancelled, setCancelled] = useState(false);
 
   const loadMe = useCallback(async () => {
-    if (!hasUserSession()) return;
+    if (!hasUserSession()) return null;
     try {
-      setMe(await api<MyPlanResponse>("/api/subscriptions/me"));
+      const next = await api<MyPlanResponse>("/api/subscriptions/me");
+      setMe(next);
+      return next;
     } catch {
       setMe(null);
+      return null;
     }
   }, []);
 
@@ -47,10 +50,15 @@ export default function PlansPage() {
     api<PaymentConfig>("/api/payment/config")
       .then(setPayment)
       .catch(() => setPayment(null));
-    void loadMe();
+    // With a plan, open the tab of its term: upgrades are priced for it.
+    void loadMe().then((next) => {
+      if (next?.current) setTerm(next.current.purchase.term);
+    });
   }, [loadMe]);
 
   const current = me?.current || null;
+  // A user whose plan has not ended can only upgrade it; buying again opens once it ends.
+  const locked = !!me?.membership_ends_at;
   const quotes = useMemo(() => new Map((me?.upgrades || []).map((q) => [q.plan_code, q])), [me]);
   const visible = useMemo(
     () => (plans || []).filter((p) => termPrice(p, term) != null).sort((a, b) => a.tier_rank - b.tier_rank || a.sort_order - b.sort_order),
@@ -100,12 +108,19 @@ export default function PlansPage() {
       )}
       {current && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-white px-5 py-4 text-sm shadow-sm dark:border-white/10 dark:bg-gray-900" data-testid="plan-current">
-          <div className="text-gray-700 dark:text-gray-200">
-            {td("subscription.currentSummary", "当前套餐：{plan}（{term}），本月算力有效期至 {date}", {
-              plan: current.plan.name,
-              term: termLabel(current.purchase.term),
-              date: formatPlanTime(current.window_end, locale),
-            })}
+          <div className="space-y-1">
+            <div className="text-gray-700 dark:text-gray-200">
+              {td("subscription.currentSummary", "当前套餐：{plan}（{term}），本月算力有效期至 {date}", {
+                plan: current.plan.name,
+                term: termLabel(current.purchase.term),
+                date: formatPlanTime(current.window_end, locale),
+              })}
+            </div>
+            <div className="text-xs text-gray-500 dark:text-gray-400" data-testid="plan-locked-note">
+              {td("subscription.activeOnlyUpgrade", "套餐生效期间只能升级到更高档位，{date} 到期后可以重新选择套餐。", {
+                date: formatPlanTime(me?.membership_ends_at || current.purchase.ends_at, locale),
+              })}
+            </div>
           </div>
           <Link href="/app/subscription" className="text-sm font-medium text-gray-900 underline-offset-4 hover:underline dark:text-gray-100">
             {td("subscription.viewMine", "查看我的套餐")}
@@ -139,13 +154,8 @@ export default function PlansPage() {
           {visible.map((plan) => {
             const price = termPrice(plan, term) ?? 0;
             const isCurrent = current?.plan.code === plan.code;
-            const quote = quotes.get(plan.code);
-            const startDate = me?.preview.extends ? formatPlanTime(me.preview.starts_at, locale) : "";
-            const buyLabel = !startDate
-              ? td("subscription.buy", "购买")
-              : isCurrent
-                ? td("subscription.renewFrom", "续费（{date} 起生效）", { date: startDate })
-                : td("subscription.buyFrom", "购买（{date} 起生效）", { date: startDate });
+            // Upgrades change the current purchase, so they are offered under its own term.
+            const quote = current && term === current.purchase.term ? quotes.get(plan.code) : undefined;
             return (
               <div
                 key={plan.code}
@@ -178,15 +188,17 @@ export default function PlansPage() {
                 </div>
                 <div className="mt-5 flex-1" />
                 <div className="space-y-2">
-                  <button
-                    type="button"
-                    disabled={!!payment && !payable}
-                    onClick={() => open({ kind: "buy", plan, term })}
-                    data-testid="plan-buy"
-                    className="w-full rounded-xl bg-gray-950 py-2.5 text-sm font-semibold text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-gray-950"
-                  >
-                    {buyLabel}
-                  </button>
+                  {!locked && (
+                    <button
+                      type="button"
+                      disabled={!!payment && !payable}
+                      onClick={() => open({ kind: "buy", plan, term })}
+                      data-testid="plan-buy"
+                      className="w-full rounded-xl bg-gray-950 py-2.5 text-sm font-semibold text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-gray-950"
+                    >
+                      {td("subscription.buy", "购买")}
+                    </button>
+                  )}
                   {quote && quote.available && current && (
                     <button
                       type="button"
@@ -206,6 +218,9 @@ export default function PlansPage() {
                           ? td("subscription.reason.noGain", "该套餐的价格或算力不高于当前套餐，不能升级")
                           : td("subscription.reason.unavailable", "暂时不能升级到该套餐")}
                     </div>
+                  )}
+                  {locked && !isCurrent && !quote && (
+                    <div className="text-[11px] leading-relaxed text-gray-400">{td("subscription.buyAfterEnd", "当前套餐到期后可以购买")}</div>
                   )}
                 </div>
               </div>

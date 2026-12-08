@@ -54,19 +54,6 @@ export function SubscriptionConfirm({
     if (price == null) return null;
     const start = preview?.starts_at || new Date().toISOString();
     const end = preview ? (target.term === "year" ? preview.year_ends_at : preview.month_ends_at) : "";
-    // A queued purchase gets no credits before it starts.
-    let grant: string;
-    if (preview?.extends) {
-      grant =
-        target.term === "year"
-          ? td("subscription.confirm.grantYearQueued", "{date} 开始时发放第 1 个月，之后每个月开始时自动发放", { date: time(start) })
-          : td("subscription.confirm.grantMonthQueued", "{date} 开始时发放", { date: time(start) });
-    } else {
-      grant =
-        target.term === "year"
-          ? td("subscription.confirm.grantYear", "第 1 个月付款后立即发放，之后每个月开始时自动发放")
-          : td("subscription.confirm.grantMonth", "付款后立即发放");
-    }
     title = td("subscription.confirm.title", "确认购买");
     rows = [
       [td("subscription.confirm.plan", "套餐"), target.plan.name],
@@ -80,9 +67,13 @@ export function SubscriptionConfirm({
         end ? td("subscription.confirm.periodValue", "{start} 至 {end}", { start: time(start), end: time(end) }) : time(start),
       ],
       [td("subscription.confirm.credits", "每月算力"), td("subscription.monthlyCredits", "每月 {credits} 算力", { credits: formatNumber(target.plan.monthly_credits) })],
-      [td("subscription.confirm.grant", "发放方式"), grant],
+      [
+        td("subscription.confirm.grant", "发放方式"),
+        target.term === "year"
+          ? td("subscription.confirm.grantYear", "第 1 个月付款后立即发放，之后每个月开始时自动发放")
+          : td("subscription.confirm.grantMonth", "付款后立即发放"),
+      ],
     ];
-    if (preview?.extends) notes.push(td("subscription.confirm.extendsNote", "这次购买在你当前的套餐到期后才开始；算力在开始时发放，开始前不计入你的可用算力。"));
     notes.push(td("subscription.confirm.noAutoRenew", "不会自动续费，到期后需要再次购买；到期前 3 天会发送站内提醒。"));
     notes.push(td("subscription.confirm.creditsNote", "套餐算力当月有效，不结转到下个月，并且优先于其他算力使用。"));
   } else {
@@ -108,11 +99,7 @@ export function SubscriptionConfirm({
     }
     notes.push(td("subscription.confirm.upgradeNote", "升级立即生效：按剩余月数补差价，当月补发两档的算力差额；已排队的其他购买不受影响。"));
   }
-  notes.push(
-    target.kind === "buy" && preview?.extends
-      ? td("subscription.confirm.noRefundQueued", "付款后不支持取消或退款。")
-      : td("subscription.confirm.noRefund", "付款后立即生效，不支持取消或退款。"),
-  );
+  notes.push(td("subscription.confirm.noRefund", "付款后立即生效，不支持取消或退款。"));
   if (payment?.payment_mock_mode) notes.push(td("subscription.mockNotice", "当前为开发环境的模拟支付，确认后立即生效，不会真实扣款。"));
 
   const pay = async () => {

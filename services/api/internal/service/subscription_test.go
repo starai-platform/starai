@@ -110,6 +110,29 @@ func (e *planEnv) upgrade(user int64, p PlanDTO) *OrderDTO {
 	return o
 }
 
+// pendingPlanOrder opens a Stripe checkout for a plan without paying it, like a payment
+// page left open.
+func (e *planEnv) pendingPlanOrder(cfg PaymentProviderConfig, user int64, p PlanDTO, term string) *OrderDTO {
+	e.t.Helper()
+	spec, err := e.svc.purchaseSpec(e.ctx, p.Code, term, "")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	o, err := e.pay.createPlanOrderWithConfig(e.ctx, cfg, user, spec, false)
+	if err != nil || o.Status != "pending" {
+		e.t.Fatalf("pending order: %+v, %v", o, err)
+	}
+	return o
+}
+
+// payOrder confirms a pending order the way the payment webhook does.
+func (e *planEnv) payOrder(o *OrderDTO) {
+	e.t.Helper()
+	if _, err := e.pay.completeOrder(e.ctx, o.OrderNo, "stripe", "pi_"+o.OrderNo, o.Amount, "usd", "d"); err != nil {
+		e.t.Fatalf("pay %s: %v", o.OrderNo, err)
+	}
+}
+
 func (e *planEnv) view(user int64) *MyPlanDTO {
 	e.t.Helper()
 	v, err := e.svc.MyPlan(e.ctx, user)
@@ -288,14 +311,17 @@ func TestPlanConfiguration(t *testing.T) {
 	}
 }
 
-func TestPlanPurchaseStartsNowOrQueues(t *testing.T) {
+func TestPlanPurchaseWhileActive(t *testing.T) {
 	t0 := planFuture(time.December, 5)
 	e := newPlanEnv(t, t0)
+	cfg, _ := e.stripeStub()
 	basic := e.plan("Basic", 1, 1000, 10, nil)
 	std := e.plan("Standard", 2, 3000, 20, nil)
 	user := e.user()
 	end1 := addMonthsClamped(t0, 1)
 	end2 := addMonthsClamped(end1, 1)
+	// A payment page for Standard opened before the first purchase and paid later.
+	late := e.pendingPlanOrder(cfg, user, std, PlanTermMonth)
 
 	// 首次购买立即开始
 	e.buy(user, basic, PlanTermMonth)
@@ -307,9 +333,17 @@ func TestPlanPurchaseStartsNowOrQueues(t *testing.T) {
 		t.Fatalf("lots = %+v", lots)
 	}
 
-	// 有效期内再次购买顺延；顺延的购买开始前不发放算力
+	// 有效期内不能再次购买，只能升级
 	e.at(t0.Add(23 * 24 * time.Hour))
-	e.buy(user, std, PlanTermMonth)
+	if _, err := e.svc.CreatePlanOrder(e.ctx, user, std.Code, PlanTermMonth, true, ""); !errors.Is(err, ErrPlanActive) {
+		t.Fatalf("purchase while a plan is active: %v", err)
+	}
+	if n := len(e.view(user).Purchases); n != 1 {
+		t.Fatalf("purchases after the refused order = %d", n)
+	}
+
+	// 购买前打开的付款页在有效期内付款：顺延到当前套餐之后，开始前不发放算力
+	e.payOrder(late)
 	v = e.view(user)
 	if v.Current.Plan.Code != basic.Code {
 		t.Fatalf("current plan changed to %s", v.Current.Plan.Code)
@@ -342,18 +376,34 @@ func TestPlanPurchaseStartsNowOrQueues(t *testing.T) {
 	if len(lots) != 2 || lots[1].Remaining != 3000 || !lots[1].Expires.Equal(end2) {
 		t.Fatalf("lots = %+v", lots)
 	}
+	if _, err := e.svc.CreatePlanOrder(e.ctx, user, basic.Code, PlanTermMonth, true, ""); !errors.Is(err, ErrPlanActive) {
+		t.Fatalf("purchase while the queued plan runs: %v", err)
+	}
+
+	// 到期后可以重新购买，立即开始
+	e.at(end2.Add(time.Hour))
+	e.buy(user, basic, PlanTermMonth)
+	if v = e.view(user); v.Current == nil || v.Current.Plan.Code != basic.Code || !v.Current.WindowStart.Equal(e.clock) || len(v.Queued) != 0 {
+		t.Fatalf("purchase after the plans ended = %+v", v.Current)
+	}
+	if lots = e.subLots(user); len(lots) != 3 || lots[2].Remaining != 1000 {
+		t.Fatalf("lots after buying again = %+v", lots)
+	}
 }
 
-// 顺延的年付：开始前一个月都不发放，也不计入可用算力；开始后按月发放。
+// 顺延的年付（购买前打开的付款页在有效期内付款）：开始前一个月都不发放，也不计入可用算力；
+// 开始后按月发放。
 func TestPlanQueuedAnnualWaitsForStart(t *testing.T) {
 	t0 := planFuture(time.March, 3)
 	e := newPlanEnv(t, t0)
+	cfg, _ := e.stripeStub()
 	pro := e.plan("Pro", 1, 3000, 10, nil)
 	maxPlan := e.plan("Max", 2, 6000, 20, planPrice(200))
 	user := e.user()
+	annual := e.pendingPlanOrder(cfg, user, maxPlan, PlanTermYear)
 	e.buy(user, pro, PlanTermMonth)
 	e.at(t0.Add(time.Hour))
-	e.buy(user, maxPlan, PlanTermYear)
+	e.payOrder(annual)
 	end1 := addMonthsClamped(t0, 1)
 
 	if lots := e.subLots(user); len(lots) != 1 || lots[0].Remaining != 3000 {
@@ -498,6 +548,7 @@ func TestPlanAnnualMonthlyGrants(t *testing.T) {
 func TestPlanUpgradeMonthly(t *testing.T) {
 	t0 := planFuture(time.December, 5)
 	e := newPlanEnv(t, t0)
+	cfg, _ := e.stripeStub()
 	basic := e.plan("Basic", 1, 1000, 10, nil)
 	std := e.plan("Standard", 2, 3000, 20, nil)
 	pro := e.plan("Pro", 3, 5000, 35, nil)
@@ -508,9 +559,10 @@ func TestPlanUpgradeMonthly(t *testing.T) {
 	if _, err := e.svc.CreateUpgradeOrder(e.ctx, user, std.Code, true, ""); !errors.Is(err, ErrNoCurrentPlan) {
 		t.Fatalf("upgrade without a plan: %v", err)
 	}
+	next := e.pendingPlanOrder(cfg, user, basic, PlanTermMonth) // opened before the first purchase
 	e.buy(user, basic, PlanTermMonth)
 	e.at(t0.Add(10 * 24 * time.Hour))
-	e.buy(user, basic, PlanTermMonth) // queued for the next month
+	e.payOrder(next) // paid while the first is active: queued for the next month
 	e.at(t0.Add(15 * 24 * time.Hour))
 	// 不能升级到更低或相同档位
 	if _, err := e.svc.CreateUpgradeOrder(e.ctx, user, basic.Code, true, ""); !errors.Is(err, ErrUpgradeNotHigher) {
@@ -709,15 +761,18 @@ func TestPlanUpgradeConfirmedLate(t *testing.T) {
 func TestPlanConcurrentPurchasesQueue(t *testing.T) {
 	t0 := planFuture(time.June, 1)
 	e := newPlanEnv(t, t0)
+	cfg, _ := e.stripeStub()
 	basic := e.plan("Basic", 1, 1000, 10, nil)
 	user := e.user()
+	// Two payment pages opened before either was paid, then paid at the same time.
+	orders := []*OrderDTO{e.pendingPlanOrder(cfg, user, basic, PlanTermMonth), e.pendingPlanOrder(cfg, user, basic, PlanTermMonth)}
 	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for i := 0; i < 2; i++ {
+	errs := make(chan error, len(orders))
+	for _, o := range orders {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := e.svc.CreatePlanOrder(e.ctx, user, basic.Code, PlanTermMonth, true, "")
+			_, err := e.pay.completeOrder(e.ctx, o.OrderNo, "stripe", "pi_"+o.OrderNo, o.Amount, "usd", "d")
 			errs <- err
 		}()
 	}
@@ -740,16 +795,22 @@ func TestPlanConcurrentPurchasesQueue(t *testing.T) {
 	if lots := e.subLots(user); len(lots) != 1 || lots[0].Remaining != 1000 {
 		t.Fatalf("lots = %+v", lots)
 	}
+	// Buying again waits until both have ended.
+	if _, err := e.svc.CreatePlanOrder(e.ctx, user, basic.Code, PlanTermMonth, true, ""); !errors.Is(err, ErrPlanActive) {
+		t.Fatalf("purchase while plans are running: %v", err)
+	}
 }
 
 func TestPlanExpiryReminder(t *testing.T) {
 	t0 := planFuture(time.July, 1)
 	e := newPlanEnv(t, t0)
+	cfg, _ := e.stripeStub()
 	basic := e.plan("Basic", 1, 1000, 10, nil)
 	alone, renewed := e.user(), e.user()
+	next := e.pendingPlanOrder(cfg, renewed, basic, PlanTermMonth)
 	e.buy(alone, basic, PlanTermMonth)
 	e.buy(renewed, basic, PlanTermMonth)
-	e.buy(renewed, basic, PlanTermMonth)
+	e.payOrder(next) // queued after the first purchase
 	end := addMonthsClamped(t0, 1)
 	count := func(user int64) int {
 		var n int
@@ -764,7 +825,7 @@ func TestPlanExpiryReminder(t *testing.T) {
 	if count(alone) != 0 {
 		t.Fatal("reminded more than 3 days ahead")
 	}
-	// 到期前 3 天提醒，只提醒一次；已续费则不提醒
+	// 到期前 3 天提醒，只提醒一次；已有排队的购买则不提醒
 	e.at(end.Add(-3*24*time.Hour + time.Minute))
 	e.remind()
 	e.remind()
@@ -792,11 +853,13 @@ func TestPlanExpiryReminder(t *testing.T) {
 
 func TestPlanAdminListAndDetail(t *testing.T) {
 	e := newPlanEnv(t, planFuture(time.August, 1))
+	cfg, _ := e.stripeStub()
 	basic := e.plan("Basic", 1, 1000, 10, planPrice(100))
 	std := e.plan("Standard", 2, 3000, 20, planPrice(200))
 	user := e.user()
+	next := e.pendingPlanOrder(cfg, user, basic, PlanTermMonth)
 	first := e.buy(user, basic, PlanTermYear)
-	e.buy(user, basic, PlanTermMonth)
+	e.payOrder(next) // queued after the annual purchase
 	e.upgrade(user, std)
 
 	items, total, err := e.svc.ListPurchases(e.ctx, PurchaseActive, first.OrderNo, 1, 20)

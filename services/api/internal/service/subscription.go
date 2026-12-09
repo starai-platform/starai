@@ -456,16 +456,18 @@ type UpgradeQuoteDTO struct {
 }
 
 type MyPlanDTO struct {
-	Currency         string             `json:"currency"`
-	Plans            []PlanDTO          `json:"plans"`
-	Current          *CurrentPlanDTO    `json:"current"`
-	MembershipEndsAt *time.Time         `json:"membership_ends_at"`
-	Queued           []PlanPurchaseDTO  `json:"queued"`
-	Purchases        []PlanPurchaseDTO  `json:"purchases"`
-	Upcoming         []PlanGrantDTO     `json:"upcoming"`
-	Grants           []PlanGrantDTO     `json:"grants"`
-	Preview          PurchasePreviewDTO `json:"preview"`
-	Upgrades         []UpgradeQuoteDTO  `json:"upgrades"`
+	Currency         string            `json:"currency"`
+	Plans            []PlanDTO         `json:"plans"`
+	Current          *CurrentPlanDTO   `json:"current"`
+	MembershipEndsAt *time.Time        `json:"membership_ends_at"`
+	Queued           []PlanPurchaseDTO `json:"queued"`
+	Purchases        []PlanPurchaseDTO `json:"purchases"`
+	// Payments lists each paid purchase and upgrade with the amount actually paid.
+	Payments []PlanPaymentDTO   `json:"payments"`
+	Upcoming []PlanGrantDTO     `json:"upcoming"`
+	Grants   []PlanGrantDTO     `json:"grants"`
+	Preview  PurchasePreviewDTO `json:"preview"`
+	Upgrades []UpgradeQuoteDTO  `json:"upgrades"`
 }
 
 // previewFrom returns when a purchase made now would run. Months are counted in UTC.
@@ -524,6 +526,44 @@ func upgradeReasonCode(err error) string {
 	return "unavailable"
 }
 
+// PlanPaymentDTO is one paid plan order, a purchase or an upgrade, with the amount actually
+// paid: an upgrade's is the price difference. The plan is the one that order bought or
+// upgraded to; a purchase itself shows its current plan once upgraded, but keeps the
+// amount of its first payment.
+type PlanPaymentDTO struct {
+	OrderNo   string    `json:"order_no"`
+	OrderType string    `json:"order_type"`
+	PlanName  string    `json:"plan_name"`
+	Term      string    `json:"term"`
+	Amount    float64   `json:"amount"`
+	Currency  string    `json:"currency"`
+	PaidAt    time.Time `json:"paid_at"`
+}
+
+// userPayments lists the user's paid plan orders, newest first.
+func (s *SubscriptionService) userPayments(ctx context.Context, userID int64) ([]PlanPaymentDTO, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT o.order_no, o.order_type, COALESCE(sp.name, ''), COALESCE(o.plan_term, ''), o.amount::float8,
+		       COALESCE(o.currency, ''), COALESCE(o.paid_at, o.created_at)
+		FROM orders o
+		LEFT JOIN subscription_plans sp ON sp.id = o.subscription_plan_id
+		WHERE o.user_id=$1 AND o.status='paid' AND o.order_type IN ($2, $3)
+		ORDER BY COALESCE(o.paid_at, o.created_at) DESC, o.id DESC LIMIT 50`, userID, OrderTypePlan, OrderTypePlanUpgrade)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PlanPaymentDTO{}
+	for rows.Next() {
+		var p PlanPaymentDTO
+		if err := rows.Scan(&p.OrderNo, &p.OrderType, &p.PlanName, &p.Term, &p.Amount, &p.Currency, &p.PaidAt); err != nil {
+			return nil, err
+		}
+		items = append(items, p)
+	}
+	return items, rows.Err()
+}
+
 // MyPlan returns everything the "my plan" and plans pages show for a user.
 func (s *SubscriptionService) MyPlan(ctx context.Context, userID int64) (*MyPlanDTO, error) {
 	now := s.now()
@@ -571,6 +611,9 @@ func (s *SubscriptionService) MyPlan(ctx context.Context, userID int64) (*MyPlan
 		return nil, err
 	}
 	if out.Grants, err = collectGrants(rows); err != nil {
+		return nil, err
+	}
+	if out.Payments, err = s.userPayments(ctx, userID); err != nil {
 		return nil, err
 	}
 	if out.Current != nil {

@@ -115,7 +115,8 @@ func TestPlanEndpoints(t *testing.T) {
 	code, out = planCall{method: http.MethodGet, path: "/api/subscriptions/me", userID: user}.run(h.GetMySubscription)
 	data, _ = out["data"].(map[string]any)
 	preview, _ := data["preview"].(map[string]any)
-	if code != http.StatusOK || data["current"] != nil || preview["extends"] != false {
+	payments, isList := data["payments"].([]any)
+	if code != http.StatusOK || data["current"] != nil || preview["extends"] != false || !isList || len(payments) != 0 {
 		t.Fatalf("my plan answered %d: %v", code, out)
 	}
 

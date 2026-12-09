@@ -461,7 +461,7 @@ func TestPlanOrderThroughStripeCheckout(t *testing.T) {
 	}
 
 	// 未付款不生效
-	if v := e.view(user); v.Current != nil || len(v.Purchases) != 0 || len(e.subLots(user)) != 0 {
+	if v := e.view(user); v.Current != nil || len(v.Purchases) != 0 || len(v.Payments) != 0 || len(e.subLots(user)) != 0 {
 		t.Fatal("unpaid order took effect")
 	}
 	if _, err := e.pay.completeOrder(e.ctx, order.OrderNo, "stripe", "pi_plan_"+e.tag, 150, "usd", "d1"); err == nil {
@@ -479,6 +479,9 @@ func TestPlanOrderThroughStripeCheckout(t *testing.T) {
 	v := e.view(user)
 	if v.Current == nil || v.Current.Purchase.Term != PlanTermYear || len(v.Purchases) != 1 || len(v.Upcoming) != 11 {
 		t.Fatalf("view = %+v", v)
+	}
+	if p := v.Payments; len(p) != 1 || p[0].OrderNo != order.OrderNo || p[0].OrderType != OrderTypePlan || p[0].PlanName != "Standard" || p[0].Amount != 200 {
+		t.Fatalf("payments = %+v", p)
 	}
 	if lots := e.subLots(user); len(lots) != 1 || lots[0].Remaining != 3000 {
 		t.Fatalf("lots = %+v", lots)
@@ -626,6 +629,12 @@ func TestPlanUpgradeAnnual(t *testing.T) {
 		t.Fatalf("quote = %+v", q)
 	}
 	e.upgrade(user, std)
+	// 购买记录逐笔列出实际付款：购买按当时的套餐和价格，升级只记补的差价
+	if p := e.view(user).Payments; len(p) != 2 ||
+		p[0].OrderType != OrderTypePlanUpgrade || p[0].PlanName != "Standard" || p[0].Amount != 83.33 ||
+		p[1].OrderType != OrderTypePlan || p[1].PlanName != "Basic" || p[1].Term != PlanTermYear || p[1].Amount != 100 {
+		t.Fatalf("payments = %+v", p)
+	}
 	// 年付升级后剩余月份按新套餐发放
 	for _, r := range e.grantRows(user) {
 		switch {

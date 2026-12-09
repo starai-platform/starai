@@ -79,6 +79,17 @@ export type PurchasePreview = {
   extends: boolean;
 };
 
+/** One paid plan order: a purchase, or an upgrade with the price difference paid. */
+export type PlanPayment = {
+  order_no: string;
+  order_type: "plan" | "plan_upgrade";
+  plan_name: string;
+  term: PlanTerm;
+  amount: number;
+  currency: string;
+  paid_at: string;
+};
+
 export type MyPlanResponse = {
   currency: string;
   plans: SubscriptionPlan[];
@@ -86,6 +97,7 @@ export type MyPlanResponse = {
   membership_ends_at: string | null;
   queued: PlanPurchase[];
   purchases: PlanPurchase[];
+  payments: PlanPayment[];
   upcoming: PlanGrant[];
   grants: PlanGrant[];
   preview: PurchasePreview;

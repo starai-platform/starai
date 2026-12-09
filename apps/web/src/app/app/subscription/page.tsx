@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
-import { formatPlanAmount, formatPlanTime, type MyPlanResponse, type PlanGrant, type PlanPurchase, type PlanTerm } from "@/components/subscription/types";
+import { formatPlanAmount, formatPlanTime, type MyPlanResponse, type PlanGrant, type PlanTerm } from "@/components/subscription/types";
 
 const STATUS_STYLE: Record<string, string> = {
   active: "bg-green-50 text-green-600 dark:bg-green-500/10 dark:text-green-300",
@@ -176,22 +176,26 @@ export default function MyPlanPage() {
         </Section>
       )}
 
-      {(data?.purchases.length || 0) > 0 && (
+      {(data?.payments?.length || 0) > 0 && (
         <Section title={td("subscription.me.purchases", "购买记录")}>
-          {data!.purchases.map((p: PlanPurchase) => (
-            <div key={p.public_id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
+          {/* One row per payment: an upgrade shows the price difference actually paid. */}
+          {data!.payments.map((p) => (
+            <div key={p.order_no} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm" data-testid="plan-payment">
               <div className="min-w-0">
                 <div className="font-medium text-gray-900 dark:text-gray-100">
-                  {p.plan_name} · {termLabel(p.term)}
+                  {p.order_type === "plan_upgrade" ? (
+                    td("subscription.me.paymentUpgradeTo", "升级到 {plan}", { plan: p.plan_name })
+                  ) : (
+                    <>
+                      {p.plan_name} · {termLabel(p.term)}
+                    </>
+                  )}
                 </div>
                 <div className="mt-0.5 text-xs text-gray-400">
-                  {time(p.starts_at)} – {time(p.ends_at)}
+                  {p.order_type === "plan_upgrade" ? td("subscription.me.paymentDifference", "补差价") : td("subscription.me.paymentPurchase", "购买")} · {time(p.paid_at)}
                 </div>
               </div>
-              <div className="flex items-center gap-3">
-                <span className="text-gray-700 dark:text-gray-200">{formatPlanAmount(p.amount, p.currency, locale)}</span>
-                <span className={`rounded-full px-2 py-0.5 text-xs ${STATUS_STYLE[p.status] || STATUS_STYLE.ended}`}>{statusLabel(p.status)}</span>
-              </div>
+              <span className="text-gray-700 dark:text-gray-200">{formatPlanAmount(p.amount, p.currency, locale)}</span>
             </div>
           ))}
         </Section>

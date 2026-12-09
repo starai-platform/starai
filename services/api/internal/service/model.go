@@ -715,11 +715,11 @@ func nestedMapFloatValue(raw interface{}, firstKey, secondKey string) float64 {
 // perTokenPrice resolves a per-token price from price_rule, supporting both
 // per-token keys (input_price) and admin-friendly per-1M keys (input_price_per_m).
 func perTokenPrice(rule map[string]interface{}, key string) float64 {
-	if v, ok := rule[key].(float64); ok && v > 0 {
-		return v
-	}
 	if v, ok := rule[key+"_per_m"].(float64); ok && v > 0 {
 		return v / 1_000_000
+	}
+	if v, ok := rule[key].(float64); ok && v > 0 {
+		return v
 	}
 	return 0
 }

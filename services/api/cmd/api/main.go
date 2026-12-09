@@ -59,6 +59,7 @@ func main() {
 	worksSvc := service.NewWorksService(pool)
 	adminSvc := service.NewAdminService(pool, billingSvc, cfg.AdminJWT)
 	paymentSvc := service.NewPaymentService(pool, billingSvc)
+	subscriptionSvc := service.NewSubscriptionService(pool, billingSvc, paymentSvc, cfg.BaseURL)
 	gallerySvc := service.NewGalleryService(pool)
 	homeSvc := service.NewHomeService(pool)
 	presetSvc := service.NewPresetService(pool)
@@ -116,13 +117,14 @@ func main() {
 	startExpiredWorksCleaner(ctx, worksSvc, storageClient)
 	agentSvc := service.NewAgentService(pool, billingSvc, qClient, storageClient)
 	startBillingReconciler(ctx, opsSvc, billingSvc, agentSvc)
+	startPlanScheduler(ctx, subscriptionSvc)
 	if count, syncErr := contentI18nSvc.SyncCatalog(ctx, modelSvc, agentSvc); syncErr != nil {
 		log.Printf("warning: dynamic content translation catalog sync failed: %v", syncErr)
 	} else {
 		log.Printf("dynamic content translation catalog synced: %d entities", count)
 	}
 
-	h := handler.New(cfg, authSvc, walletSvc, modelSvc, chatSvc, taskSvc, worksSvc, adminSvc, billingSvc, paymentSvc, opsSvc, gallerySvc, agentSvc, cacheClient, storageClient, homeSvc, presetSvc, assetSvc, roleTplSvc, oauthSvc, captchaSvc, emailOTPSvc, contentI18nSvc, canvasSvc)
+	h := handler.New(cfg, authSvc, walletSvc, modelSvc, chatSvc, taskSvc, worksSvc, adminSvc, billingSvc, paymentSvc, opsSvc, gallerySvc, agentSvc, cacheClient, storageClient, homeSvc, presetSvc, assetSvc, roleTplSvc, oauthSvc, captchaSvc, emailOTPSvc, contentI18nSvc, canvasSvc, subscriptionSvc)
 
 	r := gin.New()
 	trustedProxies := []string{}
@@ -221,6 +223,35 @@ func startExpiredWorksCleaner(ctx context.Context, worksSvc *service.WorksServic
 	go func() {
 		run()
 		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	}()
+}
+
+// startPlanScheduler grants the monthly credits of plan purchases whose month has started
+// and sends the reminders for plans that end within 3 days. It runs every minute, so a
+// queued purchase's credits arrive soon after it starts; grants and reminders are
+// idempotent, so several API instances can run it.
+func startPlanScheduler(ctx context.Context, subscriptionSvc *service.SubscriptionService) {
+	run := func() {
+		granted, reminded, err := subscriptionSvc.RunScheduled(ctx)
+		if err != nil {
+			log.Printf("plan scheduler failed: %v", err)
+		}
+		if granted > 0 || reminded > 0 {
+			log.Printf("plan scheduler granted=%d reminded=%d", granted, reminded)
+		}
+	}
+	go func() {
+		run()
+		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
 			select {

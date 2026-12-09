@@ -1,9 +1,84 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, configureZexUploadProfile, clearTemplateConnection, clearMediaTemplateRuntime } from "./multimedia-templates.ts";
+import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedance, applyNewApiSeedanceMini, configureZexUploadProfile, clearTemplateConnection, clearMediaTemplateRuntime } from "./multimedia-templates.ts";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+
+test("new-api seedance mini keeps prompt mapping and does not reset price or gateway credentials", () => {
+  const template = MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_mini");
+  assert.equal(template.endpoint, "/v1/video/generations");
+  assert.equal(template.model, "doubao-seedance-2-0-mini-260615");
+  assert.equal(template.runtime.upstream.adapter, "native_media");
+  assert.equal(template.runtime.video.prompt_required, false);
+  assert.equal(template.runtime.video.upload_profile, "seedance_2");
+  assert.equal(template.runtime.video.max_reference_images, 9);
+  assert.equal(template.runtime.video.reference_videos.max, 3);
+  assert.equal(template.runtime.video.reference_audios.max, 3);
+  assert.equal(template.runtime.upstream.map.duration, "metadata.duration");
+  assert.equal(template.runtime.upstream.map.watermark, "metadata.watermark");
+  assert.equal(template.runtime.upstream.map.return_last_frame, "metadata.return_last_frame");
+  assert.equal(template.runtime.upstream.map.priority, "metadata.priority");
+  assert.equal(template.runtime.upstream.map.reference_images, "images");
+  assert.equal(template.schema.properties.generation_mode.default, "image");
+  assert.deepEqual(template.schema.properties.generation_mode.enum, ["image", "text", "video", "audio", "image_audio", "image_video", "video_audio", "image_video_audio"]);
+  assert.ok(!template.schema.properties.generation_mode.enum.includes("draft_task"));
+  assert.ok(template.runtime.upstream.include.includes("reference_videos"));
+  assert.ok(template.runtime.upstream.include.includes("reference_audios"));
+  assert.equal(template.runtime.upstream.map.reference_videos, undefined);
+  assert.equal(template.defaults.generation_mode, "image");
+  assert.ok(template.runtime.upstream.include.includes("generation_mode"));
+  assert.equal(template.runtime.upstream.include.includes("draft_task_id"), false);
+  assert.equal(template.runtime.upstream.response_map.media_url, "result_url");
+  assert.equal(template.schema.properties.resolution.default, "720p");
+  assert.deepEqual(template.schema.properties.resolution.enum, ["480p", "720p"]);
+  assert.equal(template.schema.properties.ratio.enum.includes("adaptive"), true);
+  assert.equal(template.schema.properties.ratio.enum.includes("21:9"), true);
+  assert.equal(template.schema.properties.duration.enum.includes(-1), true);
+  const fast = MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_fast");
+  assert.equal(fast.model, "doubao-seedance-2-0-fast-260128");
+  assert.deepEqual(fast.schema.properties.resolution.enum, ["480p", "720p"]);
+  assert.equal(fast.schema.properties.generation_mode.enum.includes("draft_task"), true);
+  const standard = MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_standard");
+  assert.equal(standard.model, "doubao-seedance-2-0-260128");
+  assert.deepEqual(standard.schema.properties.resolution.enum, ["480p", "720p", "1080p", "4k"]);
+  assert.equal(standard.schema.properties.generation_mode.enum.includes("draft_task"), true);
+  const version25 = MULTIMEDIA_TEMPLATES.find((item) => item.key === "newapi_seedance_2_5");
+  assert.equal(version25.model, "doubao-seedance-2-5-260628");
+  assert.deepEqual(version25.schema.properties.resolution.enum, ["480p", "720p", "1080p"]);
+  assert.equal(version25.schema.properties.generation_mode.enum.includes("draft_task"), true);
+  assert.equal(version25.runtime.upstream.include.includes("draft_task_id"), true);
+  assert.equal(version25.schema.properties.resolution.enum.includes("4k"), false);
+  for (const key of ["newapi_seedance_2_fast", "newapi_seedance_2_standard", "newapi_seedance_2_5"]) {
+    const item = MULTIMEDIA_TEMPLATES.find((entry) => entry.key === key);
+    assert.equal(item.runtime.video.upload_profile, "seedance_2");
+    assert.equal(item.runtime.upstream.map.resolution, "metadata.resolution");
+    assert.equal(item.runtime.upstream.response_map.media_url, "result_url");
+    assert.equal(item.schema.properties.generation_mode.default, "image");
+    const applied = applyNewApiSeedance({ new_api_model: "old", new_api_extra_params: "{}", runtime_rule: "{}", price_rule: "keep" }, key);
+    assert.equal(applied.new_api_model, item.model);
+    assert.equal(applied.price_rule, "keep");
+    assert.equal(JSON.parse(applied.runtime_rule).template_key, key);
+  }
+  assert.equal(template.schema.properties.ratio.default, "adaptive");
+  const price = '{"billing_type":"dynamic","strategy":"seedance_2_tokens","fallback_cost":2.48}';
+  const form = applyNewApiSeedanceMini({
+    category: "chat",
+    request_mode: "chat",
+    new_api_model: "old",
+    new_api_endpoint: "/v1/chat/completions",
+    new_api_extra_params: '{"connection":{"base_url":"https://gateway.example","api_key":"keep"}}',
+    runtime_rule: "{}",
+    price_rule: price,
+  });
+  assert.equal(form.price_rule, price);
+  assert.equal(JSON.parse(form.new_api_extra_params).connection.api_key, "keep");
+  assert.equal(JSON.parse(form.new_api_extra_params).connection.base_url, "https://gateway.example");
+  assert.equal(form.new_api_endpoint, "/v1/video/generations");
+  assert.equal(form.new_api_model, "doubao-seedance-2-0-mini-260615");
+  assert.equal(JSON.parse(form.runtime_rule).upstream.adapter, "native_media");
+  assert.equal(JSON.parse(form.runtime_rule).template_key, "newapi_seedance_2_mini");
+});
 
 test("Studio gateway duration defaults agree with the form schema", () => {
   for (const template of MULTIMEDIA_TEMPLATES.filter(item => /^zex_(seedance_2_0|minimax_h3)/.test(item.key))) {
@@ -228,7 +303,7 @@ test("saving advanced gateway material defaults synchronizes workbench params an
 
 test("gateway templates retain credentials and explicit identity while resetting provider params and prices", () => {
   const current = { new_api_model: "custom-model-alias", runtime_rule: '{"upstream":{"adapter":"old","static":{"old":true}}}', new_api_extra_params: JSON.stringify({ connection: { base_url: "https://gateway.test", api_key: "test-key" }, custom: true }) };
-  assert.equal(MULTIMEDIA_TEMPLATES.length, 29);
+  assert.equal(MULTIMEDIA_TEMPLATES.length, 33);
   assert.equal(new Set(MULTIMEDIA_TEMPLATES.map((item) => item.key)).size, MULTIMEDIA_TEMPLATES.length);
   for (const template of MULTIMEDIA_TEMPLATES) {
     const form = applyMultimediaTemplate(current, template.key);

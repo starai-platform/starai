@@ -60,6 +60,7 @@ func TestMediaReservationSettlementIsAtomicAndSingleCharge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	installLedgerSchema(t, pool)
 	service := New(pool)
 	if err := service.Freeze(ctx, 1, 10, "task", "single"); err != nil {
 		t.Fatal(err)
@@ -211,6 +212,7 @@ func TestMediaReservationSettlementIsAtomicAndSingleCharge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	installLedgerSchema(t, pool)
 	if err := service.Freeze(ctx, 1, 0.0000001, "task", "subunit"); err != nil {
 		t.Fatal(err)
 	}

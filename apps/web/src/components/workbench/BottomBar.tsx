@@ -8,6 +8,8 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { AssetPagination } from "./AssetPagination";
 import type { SystemAssetPick } from "./SystemAssetLibraryDialog";
 import { filterReferenceCases, loadReferenceGalleryManifest, referenceImageURL, type ReferenceGalleryItem } from "./galleryReference";
+import { isImageAttachment } from "@/lib/clientIssueFixes";
+import { acceptTypeLabel, CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS } from "@/lib/retestDecisions";
 
 const SystemAssetLibraryDialog = dynamic(() => import("./SystemAssetLibraryDialog").then(module => module.SystemAssetLibraryDialog));
 
@@ -452,6 +454,9 @@ export function ChatTopTools({
   referenceAssetsOnly = false,
   showAssets = true,
   uploadVariant = "button",
+  accept = CHAT_FILE_ACCEPT,
+  blockImages = false,
+  imageBlockedMessage = "",
 }: {
   value: BottomBarState;
   onChange: (next: BottomBarState) => void;
@@ -466,6 +471,9 @@ export function ChatTopTools({
   referenceAssetsOnly?: boolean;
   showAssets?: boolean;
   uploadVariant?: "button" | "card";
+  accept?: string;
+  blockImages?: boolean;
+  imageBlockedMessage?: string;
 }) {
   const { t, td } = useI18n();
   const kindText = useCallback((k?: string) => {
@@ -794,12 +802,22 @@ export function ChatTopTools({
     setUploading(true);
     try {
       const uploaded: { public_id: string; url: string; name: string }[] = [];
+      let failure = "";
       for (const f of selected) {
-        const r = await uploadAsset(f, { name: f.name, kind: inferAssetKind(f), asset_type: "prop" });
-        uploaded.push({ public_id: r.public_id, url: r.url, name: f.name });
+        if (blockImages && isImageAttachment(f.name, f.type)) {
+          failure = imageBlockedMessage || t("asset.uploadFailed");
+          continue;
+        }
+        try {
+          const r = await uploadAsset(f, { name: f.name, kind: inferAssetKind(f), asset_type: "prop" });
+          uploaded.push({ public_id: r.public_id, url: r.url, name: f.name });
+        } catch (err) {
+          failure = err instanceof Error ? err.message : t("asset.uploadFailed");
+        }
       }
-      set({ files: [...value.files, ...uploaded] });
-      setAssetNotice({ type: "success", message: t("asset.uploadedAttachments", { count: uploaded.length }) });
+      if (uploaded.length) set({ files: [...value.files, ...uploaded] });
+      if (failure) setAssetNotice({ type: "error", message: failure });
+      else if (uploaded.length) setAssetNotice({ type: "success", message: t("asset.uploadedAttachments", { count: uploaded.length }) });
       if (assetOpen && assetTab === "mine") await loadAssets();
     } catch (err) {
       setAssetNotice({ type: "error", message: err instanceof Error ? err.message : t("asset.uploadFailed") });
@@ -872,13 +890,14 @@ export function ChatTopTools({
             onClick={() => fileRef.current?.click()}
             disabled={uploading || value.files.length >= 10}
             className={uploadVariant === "card"
-              ? "relative flex h-14 min-w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-2 text-gray-400 transition hover:border-primary/40 hover:bg-primary/5 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
+              ? `${REFERENCE_UPLOAD_CARD_CLASS} relative cursor-pointer transition hover:border-primary/40 hover:bg-primary/5 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300`
               : "relative h-9 max-sm:w-9 max-sm:px-0 max-sm:justify-center px-2 sm:px-3 rounded-xl bg-white border border-gray-100 text-gray-700 text-sm shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-50"}
             title={`${t("asset.uploadAttachment")} ${value.files.length}/10`}
           >
             {uploadVariant === "card" ? <>
               <Plus size={17} />
               <span className="whitespace-nowrap text-[10px]">{uploading ? t("common.uploading") : t("common.upload")} {value.files.length}/10</span>
+              <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(accept)}</span>
             </> : <>
               <Upload size={16} className="text-gray-500 shrink-0" />
               <span className="hidden sm:inline whitespace-nowrap">{uploading ? t("common.uploading") : t("common.upload")}</span>
@@ -892,6 +911,7 @@ export function ChatTopTools({
             ref={fileRef}
             type="file"
             multiple
+            accept={accept}
             className="hidden"
             onChange={(e) => {
               onFiles(e.target.files);
@@ -1448,8 +1468,10 @@ export function ChatTopTools({
 
                   <div className="mt-2 flex shrink-0 items-center justify-between gap-2 border-t border-gray-100 pt-2 dark:border-white/10">
                     <div className="min-w-0 truncate text-xs text-gray-500 sm:text-sm">
-                      {t("asset.selectedCount", { count: pickedRefs.length, max: maxReferenceImages })}
-                      {maxReferenceImages <= 1 && <span className="ml-2 text-xs text-gray-400">{t("asset.singleReferenceHint")}</span>}
+                      {Number.isFinite(maxReferenceImages)
+                        ? t("asset.selectedCount", { count: pickedRefs.length, max: maxReferenceImages })
+                        : t("asset.selectedAssetCount", { count: pickedRefs.length })}
+                      {Number.isFinite(maxReferenceImages) && maxReferenceImages <= 1 && <span className="ml-2 text-xs text-gray-400">{t("asset.singleReferenceHint")}</span>}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <button type="button" className="h-9 rounded-xl bg-gray-100 px-4 text-sm text-gray-600 dark:bg-white/10 dark:text-gray-300" onClick={() => setAssetOpen(false)}>
@@ -1629,7 +1651,7 @@ export function ChatTopTools({
                   {t("asset.chooseLocalFile", { kind: kindText(uploadKind) })}
                 </div>
                 <div className="text-sm text-gray-500 dark:text-gray-400">
-                  {t("asset.supportedFileDesc")}
+                  {acceptTypeLabel(referencePickMode ? "image/*" : uploadKind === "image" ? "image/*" : uploadKind === "video" ? "video/*" : uploadKind === "audio" ? "audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" : DOC_ACCEPT)}
                 </div>
                 <input
                   ref={uploadFileRef}

@@ -511,7 +511,7 @@ func (s *TaskService) List(ctx context.Context, userID int64, page, pageSize int
 		pageSize = 20
 	}
 	args := []interface{}{userID}
-	where := "t.user_id=$1"
+	where := "t.user_id=$1 AND t.hidden_at IS NULL"
 	if modelCode != "" {
 		args = append(args, modelCode)
 		where += fmt.Sprintf(" AND m.code=$%d", len(args))
@@ -599,6 +599,27 @@ func scanTasks(rows pgx.Rows, total int, includeUser bool) ([]TaskDTO, int, erro
 
 func (s *TaskService) Cancel(ctx context.Context, userID int64, taskNo string) error {
 	return s.cancelTask(ctx, taskNo, &userID, false)
+}
+
+// Hide removes a task from the owner's history. Billing rows stay intact.
+// A task that is still queued or running is cancelled before it is hidden.
+func (s *TaskService) Hide(ctx context.Context, userID int64, taskNo string) error {
+	var id int64
+	var status string
+	err := s.db.QueryRow(ctx, `SELECT id, status FROM tasks WHERE task_no=$1 AND user_id=$2 AND hidden_at IS NULL`, taskNo, userID).Scan(&id, &status)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if status == "pending" || status == "running" {
+		if err := s.Cancel(ctx, userID, taskNo); err != nil {
+			return err
+		}
+	}
+	_, err = s.db.Exec(ctx, `UPDATE tasks SET hidden_at=now(), updated_at=now() WHERE id=$1 AND user_id=$2`, id, userID)
+	return err
 }
 
 func (s *TaskService) CancelByAdmin(ctx context.Context, taskNo string) error {

@@ -179,10 +179,7 @@ func (s *OpsService) ReleaseFrozenBalance(ctx context.Context, freezeID int64) (
 	if item.Status != "frozen" {
 		return nil, errors.New("freeze is not active")
 	}
-	if _, err = tx.Exec(ctx, `UPDATE wallets SET frozen_compute=GREATEST(frozen_compute-$1,0), updated_at=now() WHERE user_id=$2`, item.Amount, item.UserID); err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec(ctx, `UPDATE balance_freezes SET status='released', released_at=now() WHERE id=$1 AND status='frozen'`, freezeID); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT ledger_release_freeze($1)`, freezeID); err != nil {
 		return nil, err
 	}
 	// 手动释放冻结时同步终结仍在途的任务/工作流，避免产生永远卡住的孤儿任务
@@ -332,10 +329,7 @@ func (s *OpsService) failStaleTasks(ctx context.Context) (int, error) {
 		}
 		_, err = tx.Exec(ctx, `UPDATE tasks SET status='failed', error_code='STALE_TIMEOUT', error_message='Task timed out by operational guard', finished_at=now(), updated_at=now() WHERE task_no=$1 AND status IN ('pending','running')`, taskNo)
 		if err == nil {
-			_, err = tx.Exec(ctx, `UPDATE wallets SET frozen_compute=GREATEST(frozen_compute-$1,0), updated_at=now() WHERE user_id=$2`, amount, userID)
-		}
-		if err == nil {
-			_, err = tx.Exec(ctx, `UPDATE balance_freezes SET status='released', released_at=now() WHERE id=$1 AND status='frozen'`, freezeID)
+			_, err = tx.Exec(ctx, `SELECT ledger_release_freeze($1)`, freezeID)
 		}
 		if err != nil {
 			tx.Rollback(ctx)
@@ -401,10 +395,7 @@ func (s *OpsService) failStaleWorkflows(ctx context.Context) (int, error) {
 		}
 		_, err = tx.Exec(ctx, `UPDATE workflow_projects SET status='failed', error_message='Workflow timed out by operational guard', finished_at=now(), updated_at=now() WHERE public_id=$1 AND status IN ('pending','running','canceling')`, publicID)
 		if err == nil {
-			_, err = tx.Exec(ctx, `UPDATE wallets SET frozen_compute=GREATEST(frozen_compute-$1,0), updated_at=now() WHERE user_id=$2`, amount, userID)
-		}
-		if err == nil {
-			_, err = tx.Exec(ctx, `UPDATE balance_freezes SET status='released', released_at=now() WHERE id=$1 AND status='frozen'`, freezeID)
+			_, err = tx.Exec(ctx, `SELECT ledger_release_freeze($1)`, freezeID)
 		}
 		if err != nil {
 			tx.Rollback(ctx)
@@ -534,8 +525,7 @@ func (s *OpsService) settleTerminalStateFreezes(ctx context.Context) (int, error
 		if err != nil {
 			return n, err
 		}
-		var balance, frozen float64
-		if err = tx.QueryRow(ctx, `SELECT compute_balance, frozen_compute FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance, &frozen); err != nil {
+		if _, err = tx.Exec(ctx, `SELECT ledger_lock_wallet($1)`, userID); err != nil {
 			tx.Rollback(ctx)
 			return n, err
 		}
@@ -582,30 +572,12 @@ func (s *OpsService) settleTerminalStateFreezes(ctx context.Context) (int, error
 		}
 		charge := terminalSettlementRemainder(actualCost, alreadyCharged)
 		if charge > 0 {
-			newFrozen := frozen - amount
-			if newFrozen < 0 {
-				newFrozen = 0
-			}
-			if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, frozen_compute=$2, updated_at=now() WHERE user_id=$3`, balance-charge, newFrozen, userID); err != nil {
-				tx.Rollback(ctx)
-				return n, err
-			}
-			if _, err = tx.Exec(ctx, `UPDATE balance_freezes SET status='charged', released_at=now() WHERE id=$1 AND status='frozen'`, freezeID); err != nil {
-				tx.Rollback(ctx)
-				return n, err
-			}
-			if _, err = tx.Exec(ctx, `
-				INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-				VALUES ($1,$6,'out',$2,$3,$4,$5,'冻结滞留补结算')`, userID, charge, balance-charge, refType, refID, txType); err != nil {
+			if _, err = tx.Exec(ctx, `SELECT ledger_settle_freeze($1,$2,$3,'冻结滞留补结算')`, freezeID, charge, txType); err != nil {
 				tx.Rollback(ctx)
 				return n, err
 			}
 		} else {
-			if _, err = tx.Exec(ctx, `UPDATE wallets SET frozen_compute=GREATEST(frozen_compute-$1,0), updated_at=now() WHERE user_id=$2`, amount, userID); err != nil {
-				tx.Rollback(ctx)
-				return n, err
-			}
-			if _, err = tx.Exec(ctx, `UPDATE balance_freezes SET status='released', released_at=now() WHERE id=$1 AND status='frozen'`, freezeID); err != nil {
+			if _, err = tx.Exec(ctx, `SELECT ledger_release_freeze($1)`, freezeID); err != nil {
 				tx.Rollback(ctx)
 				return n, err
 			}

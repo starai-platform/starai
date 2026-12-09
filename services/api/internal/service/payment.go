@@ -29,6 +29,8 @@ type PaymentService struct {
 	stripeAPIBase string
 	paypalLiveAPI string
 	paypalTestAPI string
+	// plans completes paid plan orders; set by NewSubscriptionService.
+	plans *SubscriptionService
 }
 
 func NewPaymentService(db *pgxpool.Pool, billing *billing.Service) *PaymentService {
@@ -52,6 +54,9 @@ type OrderDTO struct {
 	ExpiresAt       *string `json:"expires_at,omitempty"`
 	PaidAt          *string `json:"paid_at,omitempty"`
 	CreatedAt       string  `json:"created_at"`
+	// OrderType is recharge, plan or plan_upgrade.
+	OrderType string `json:"order_type,omitempty"`
+	PlanName  string `json:"plan_name,omitempty"`
 }
 
 type PaymentProviderConfig struct {
@@ -80,6 +85,8 @@ type PaymentCompletion struct {
 	UserID          int64   `json:"-"`
 	ComputeCredited float64 `json:"compute_credited"`
 	AlreadyPaid     bool    `json:"already_paid"`
+	OrderType       string  `json:"order_type,omitempty"`
+	PlanName        string  `json:"plan_name,omitempty"`
 }
 
 type AdminOrderDTO struct {
@@ -426,7 +433,32 @@ func (s *PaymentService) createPendingOrder(ctx context.Context, userID int64, a
 	if creditsOverride != nil && *creditsOverride > 0 {
 		credited = roundCredits(*creditsOverride)
 	}
-	orderNo := fmt.Sprintf("ord_%d_%s", time.Now().UnixMilli(), util.NewPublicID("")[1:7])
+	orderNo := newOrderNo()
+	expiresAt := orderExpiry(cfg)
+	_, err = s.db.Exec(ctx, `
+		INSERT INTO orders (order_no, user_id, channel, amount, currency, compute_credited, status, expires_at, payment_package_id)
+		VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8)`, orderNo, userID, cfg.Provider, amount, cfg.Currency, credited, expiresAt, packageID)
+	if err != nil {
+		return nil, err
+	}
+	checkoutURL, err := s.openCheckout(ctx, cfg, orderNo, amount, expiresAt)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Format(time.RFC3339)
+	expires := expiresAt.Format(time.RFC3339)
+	return &OrderDTO{OrderNo: orderNo, Channel: cfg.Provider, Amount: amount, Currency: cfg.Currency,
+		ComputeCredited: credited, Status: "pending", CheckoutURL: checkoutURL,
+		ExpiresAt: &expires, CreatedAt: now, OrderType: OrderTypeRecharge}, nil
+}
+
+func newOrderNo() string {
+	return fmt.Sprintf("ord_%d_%s", time.Now().UnixMilli(), util.NewPublicID("")[1:7])
+}
+
+// orderExpiry gives providers enough time: Stripe Checkout needs at least 30 minutes and
+// PayPal approvals often take longer.
+func orderExpiry(cfg PaymentProviderConfig) time.Time {
 	expireMinutes := cfg.ExpireMinutes
 	if cfg.Provider == "stripe" && expireMinutes < 30 {
 		expireMinutes = 30
@@ -434,14 +466,14 @@ func (s *PaymentService) createPendingOrder(ctx context.Context, userID int64, a
 	if cfg.Provider == "paypal" && expireMinutes < 360 {
 		expireMinutes = 360
 	}
-	expiresAt := time.Now().Add(time.Duration(expireMinutes) * time.Minute)
-	_, err = s.db.Exec(ctx, `
-		INSERT INTO orders (order_no, user_id, channel, amount, currency, compute_credited, status, expires_at, payment_package_id)
-		VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8)`, orderNo, userID, cfg.Provider, amount, cfg.Currency, credited, expiresAt, packageID)
-	if err != nil {
-		return nil, err
-	}
+	return time.Now().Add(time.Duration(expireMinutes) * time.Minute)
+}
+
+// openCheckout creates the provider checkout for a pending order and stores its URL. A
+// failure marks the order failed.
+func (s *PaymentService) openCheckout(ctx context.Context, cfg PaymentProviderConfig, orderNo string, amount float64, expiresAt time.Time) (string, error) {
 	var checkoutURL, providerOrderID string
+	var err error
 	switch cfg.Provider {
 	case "generic":
 		checkoutURL = strings.ReplaceAll(cfg.CheckoutURL, "{order_no}", url.QueryEscape(orderNo))
@@ -453,22 +485,122 @@ func (s *PaymentService) createPendingOrder(ctx context.Context, userID int64, a
 	}
 	if err != nil {
 		_, _ = s.db.Exec(ctx, `UPDATE orders SET status='failed', remark=$1, updated_at=now() WHERE order_no=$2`, "provider_order_create_failed", orderNo)
-		return nil, err
+		return "", err
 	}
 	if !validHTTPURL(checkoutURL) {
 		_, _ = s.db.Exec(ctx, `UPDATE orders SET status='failed', remark=$1, updated_at=now() WHERE order_no=$2`, "provider_checkout_url_invalid", orderNo)
-		return nil, errors.New("支付渠道未返回有效收银台地址")
+		return "", errors.New("支付渠道未返回有效收银台地址")
 	}
 	if _, err = s.db.Exec(ctx, `
 		UPDATE orders SET checkout_url=$1, provider_order_id=NULLIF($2,''), updated_at=now()
 		WHERE order_no=$3 AND status='pending'`, checkoutURL, providerOrderID, orderNo); err != nil {
+		return "", err
+	}
+	return checkoutURL, nil
+}
+
+// planOrderSpec describes a plan purchase or upgrade order. The amount comes from the
+// plan configuration, so the recharge amount limits do not apply.
+type planOrderSpec struct {
+	OrderType string
+	PlanID    int64
+	PlanName  string
+	Term      string
+	// PurchaseID and FromMonth identify the months an upgrade applies to.
+	PurchaseID int64
+	FromMonth  int
+	// MonthlyCredits is the plan's monthly credits for a purchase, or the monthly
+	// difference for an upgrade. TotalCredits is what the order delivers in all.
+	MonthlyCredits float64
+	TotalCredits   float64
+	Amount         float64
+	ProductName    string
+	// ReturnBase is the site the payment pages return to; empty keeps the configured URLs.
+	ReturnBase string
+}
+
+func nullablePositive[T int | int64](v T) any {
+	if v > 0 {
+		return v
+	}
+	return nil
+}
+
+// createPlanOrder creates a plan order. With mock (development only) the order is paid at
+// once and takes effect in the same transaction; otherwise it opens the provider checkout.
+func (s *PaymentService) createPlanOrder(ctx context.Context, userID int64, spec planOrderSpec, mock bool) (*OrderDTO, error) {
+	cfg, err := s.ProviderConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.createPlanOrderWithConfig(ctx, cfg, userID, spec, mock)
+}
+
+func (s *PaymentService) createPlanOrderWithConfig(ctx context.Context, cfg PaymentProviderConfig, userID int64, spec planOrderSpec, mock bool) (*OrderDTO, error) {
+	if s.plans == nil {
+		return nil, ErrPlanServiceDisabled
+	}
+	if spec.Amount <= 0 {
+		return nil, errors.New("订单金额必须大于 0")
+	}
+	if _, err := providerAmountString(spec.Amount, cfg.Currency); err != nil {
+		return nil, err
+	}
+	orderNo := newOrderNo()
+	credits := roundCredits(spec.TotalCredits)
+	insert := `INSERT INTO orders (order_no, user_id, channel, amount, currency, compute_credited, status, paid_at, expires_at,
+			order_type, subscription_plan_id, plan_term, subscription_purchase_id, plan_from_month, plan_monthly_credits)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`
+	purchaseID, fromMonth := nullablePositive(spec.PurchaseID), nullablePositive(spec.FromMonth)
+	if mock {
+		tx, err := s.db.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
+		paidAt := time.Now()
+		if _, err := tx.Exec(ctx, insert, orderNo, userID, "mock", spec.Amount, cfg.Currency, credits, "paid", paidAt, nil,
+			spec.OrderType, spec.PlanID, spec.Term, purchaseID, fromMonth, spec.MonthlyCredits); err != nil {
+			return nil, err
+		}
+		name, err := s.plans.applyPaidOrderTx(ctx, tx, paidPlanOrder{
+			OrderNo: orderNo, OrderType: spec.OrderType, UserID: userID, Amount: spec.Amount, Currency: cfg.Currency,
+			PlanID: spec.PlanID, Term: spec.Term, PurchaseID: spec.PurchaseID, FromMonth: spec.FromMonth, MonthlyCredits: spec.MonthlyCredits,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		paid := paidAt.Format(time.RFC3339)
+		return &OrderDTO{OrderNo: orderNo, Channel: "mock", Amount: spec.Amount, Currency: cfg.Currency, ComputeCredited: credits,
+			Status: "paid", PaidAt: &paid, CreatedAt: paid, OrderType: spec.OrderType, PlanName: name}, nil
+	}
+	if !cfg.Ready() {
+		return nil, errors.New("在线支付渠道尚未完整配置")
+	}
+	expiresAt := orderExpiry(cfg)
+	if _, err := s.db.Exec(ctx, insert, orderNo, userID, cfg.Provider, spec.Amount, cfg.Currency, credits, "pending", nil, expiresAt,
+		spec.OrderType, spec.PlanID, spec.Term, purchaseID, fromMonth, spec.MonthlyCredits); err != nil {
+		return nil, err
+	}
+	checkoutCfg := cfg
+	if spec.ProductName != "" {
+		checkoutCfg.ProductName = spec.ProductName
+	}
+	if base := strings.TrimRight(spec.ReturnBase, "/"); validHTTPURL(base) {
+		checkoutCfg.SuccessURL = base + "/app/subscription?order_no={order_no}"
+		checkoutCfg.CancelURL = base + "/app/plans?canceled={order_no}"
+	}
+	checkoutURL, err := s.openCheckout(ctx, checkoutCfg, orderNo, spec.Amount, expiresAt)
+	if err != nil {
 		return nil, err
 	}
 	now := time.Now().Format(time.RFC3339)
 	expires := expiresAt.Format(time.RFC3339)
-	return &OrderDTO{OrderNo: orderNo, Channel: cfg.Provider, Amount: amount, Currency: cfg.Currency,
-		ComputeCredited: credited, Status: "pending", CheckoutURL: checkoutURL,
-		ExpiresAt: &expires, CreatedAt: now}, nil
+	return &OrderDTO{OrderNo: orderNo, Channel: cfg.Provider, Amount: spec.Amount, Currency: cfg.Currency, ComputeCredited: credits,
+		Status: "pending", CheckoutURL: checkoutURL, ExpiresAt: &expires, CreatedAt: now, OrderType: spec.OrderType, PlanName: spec.PlanName}, nil
 }
 
 // CompleteGenericWebhook verifies freshness and HMAC before atomically marking
@@ -528,25 +660,34 @@ func (s *PaymentService) completeOrder(ctx context.Context, orderNo, channel, pr
 	defer tx.Rollback(ctx)
 	var userID int64
 	var amount, credited float64
-	var status, currency string
+	var status, currency, orderType string
+	var plan paidPlanOrder
+	var planID, purchaseID *int64
+	var planTerm *string
+	var fromMonth *int
+	var monthlyCredits *float64
 	err = tx.QueryRow(ctx, `
-		SELECT user_id, amount, compute_credited, status, currency
+		SELECT user_id, amount, compute_credited, status, currency, order_type,
+		       subscription_plan_id, plan_term, subscription_purchase_id, plan_from_month, plan_monthly_credits::float8
 		FROM orders WHERE order_no=$1 AND channel=$2 FOR UPDATE`, orderNo, channel,
-	).Scan(&userID, &amount, &credited, &status, &currency)
+	).Scan(&userID, &amount, &credited, &status, &currency, &orderType, &planID, &planTerm, &purchaseID, &fromMonth, &monthlyCredits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errors.New("支付订单不存在")
 	}
 	if err != nil {
 		return nil, err
 	}
-	result := &PaymentCompletion{OrderNo: orderNo, UserID: userID, ComputeCredited: credited}
+	result := &PaymentCompletion{OrderNo: orderNo, UserID: userID, ComputeCredited: credited, OrderType: orderType}
+	isRecharge := orderType == OrderTypeRecharge
 	if status == "paid" {
 		result.AlreadyPaid = true
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
-		if err := s.billing.AwardReferralOnRecharge(ctx, userID, amount, credited, "order", orderNo); err != nil {
-			log.Printf("order %s already credited; referral reward deferred: %v", orderNo, err)
+		if isRecharge {
+			if err := s.billing.AwardReferralOnRecharge(ctx, userID, amount, credited, "order", orderNo); err != nil {
+				log.Printf("order %s already credited; referral reward deferred: %v", orderNo, err)
+			}
 		}
 		return result, nil
 	}
@@ -559,21 +700,41 @@ func (s *PaymentService) completeOrder(ctx context.Context, orderNo, channel, pr
 	if paidCurrency != "" && normalizeCurrency(currency) != normalizeCurrency(paidCurrency) {
 		return nil, errors.New("支付币种与订单不一致")
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO wallets (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`, userID); err != nil {
-		return nil, err
-	}
-	var balance float64
-	if err = tx.QueryRow(ctx, `SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance); err != nil {
-		return nil, err
-	}
-	newBalance := balance + credited
-	if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, userID); err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec(ctx, `
-		INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		VALUES ($1,'online_recharge','in',$2,$3,'order',$4,'在线充值')`, userID, credited, newBalance, orderNo); err != nil {
-		return nil, err
+	if isRecharge {
+		if _, err = tx.Exec(ctx, `INSERT INTO wallets (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`, userID); err != nil {
+			return nil, err
+		}
+		if _, err = billing.GrantTx(ctx, tx, billing.GrantInput{
+			UserID: userID, Amount: credited, Source: billing.SourcePackage,
+			GrantKey: "order:" + orderNo,
+			TxType:   "online_recharge", RefType: "order", RefID: orderNo, Remark: "在线充值",
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		// Plan orders take effect in this transaction; they do not count as recharges.
+		if s.plans == nil {
+			return nil, ErrPlanServiceDisabled
+		}
+		plan = paidPlanOrder{OrderNo: orderNo, OrderType: orderType, UserID: userID, Amount: amount, Currency: currency}
+		if planID != nil {
+			plan.PlanID = *planID
+		}
+		if planTerm != nil {
+			plan.Term = *planTerm
+		}
+		if purchaseID != nil {
+			plan.PurchaseID = *purchaseID
+		}
+		if fromMonth != nil {
+			plan.FromMonth = *fromMonth
+		}
+		if monthlyCredits != nil {
+			plan.MonthlyCredits = *monthlyCredits
+		}
+		if result.PlanName, err = s.plans.applyPaidOrderTx(ctx, tx, plan); err != nil {
+			return nil, err
+		}
 	}
 	if _, err = tx.Exec(ctx, `
 		UPDATE orders SET status='paid', provider_trade_no=$1, callback_digest=$2, paid_at=now(), updated_at=now()
@@ -583,8 +744,10 @@ func (s *PaymentService) completeOrder(ctx context.Context, orderNo, channel, pr
 	if err = tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	if err := s.billing.AwardReferralOnRecharge(ctx, userID, amount, credited, "order", orderNo); err != nil {
-		log.Printf("order %s credited; referral reward deferred: %v", orderNo, err)
+	if isRecharge {
+		if err := s.billing.AwardReferralOnRecharge(ctx, userID, amount, credited, "order", orderNo); err != nil {
+			log.Printf("order %s credited; referral reward deferred: %v", orderNo, err)
+		}
 	}
 	return result, nil
 }
@@ -651,11 +814,12 @@ func (s *PaymentService) GetUserOrder(ctx context.Context, userID int64, orderNo
 	var paidAt, expiresAt *time.Time
 	var createdAt time.Time
 	err := s.db.QueryRow(ctx, `
-		SELECT order_no, channel, amount, currency, compute_credited, status,
-		       COALESCE(checkout_url,''), expires_at, paid_at, created_at
-		FROM orders WHERE user_id=$1 AND order_no=$2`, userID, orderNo,
+		SELECT o.order_no, o.channel, o.amount, o.currency, o.compute_credited, o.status,
+		       COALESCE(o.checkout_url,''), o.expires_at, o.paid_at, o.created_at, o.order_type, COALESCE(sp.name,'')
+		FROM orders o LEFT JOIN subscription_plans sp ON sp.id = o.subscription_plan_id
+		WHERE o.user_id=$1 AND o.order_no=$2`, userID, orderNo,
 	).Scan(&order.OrderNo, &order.Channel, &order.Amount, &order.Currency, &order.ComputeCredited,
-		&order.Status, &order.CheckoutURL, &expiresAt, &paidAt, &createdAt)
+		&order.Status, &order.CheckoutURL, &expiresAt, &paidAt, &createdAt, &order.OrderType, &order.PlanName)
 	if err != nil {
 		return nil, err
 	}
@@ -699,7 +863,7 @@ func (s *PaymentService) ListOrders(ctx context.Context, page, pageSize int, sta
 	args = append(args, pageSize, (page-1)*pageSize)
 	rows, err := s.db.Query(ctx, `
 		SELECT o.order_no, o.channel, o.amount, o.currency, o.compute_credited, o.status, o.paid_at, o.created_at,
-		       u.public_id, COALESCE(u.nickname,'')
+		       u.public_id, COALESCE(u.nickname,''), o.order_type
 		FROM orders o JOIN users u ON u.id = o.user_id`+where+`
 		ORDER BY o.created_at DESC LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
@@ -712,7 +876,7 @@ func (s *PaymentService) ListOrders(ctx context.Context, page, pageSize int, sta
 		var paid *time.Time
 		var created time.Time
 		if err := rows.Scan(&o.OrderNo, &o.Channel, &o.Amount, &o.Currency, &o.ComputeCredited, &o.Status, &paid, &created,
-			&o.UserPublicID, &o.Nickname); err != nil {
+			&o.UserPublicID, &o.Nickname, &o.OrderType); err != nil {
 			return nil, 0, err
 		}
 		o.CreatedAt = created.Format(time.RFC3339)

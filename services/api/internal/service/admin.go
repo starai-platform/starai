@@ -627,8 +627,14 @@ func (s *AdminService) AdjustBalance(ctx context.Context, userID int64, amount f
 }
 
 func (s *AdminService) AdjustAccountBalance(ctx context.Context, userID int64, account string, amount float64, remark string) error {
+	return s.AdjustAccountBalanceWithExpiry(ctx, userID, account, amount, remark, nil)
+}
+
+// AdjustAccountBalanceWithExpiry adjusts compute or cash. For positive compute amounts,
+// expiresAt creates a lot that expires then; without it the credit never expires.
+func (s *AdminService) AdjustAccountBalanceWithExpiry(ctx context.Context, userID int64, account string, amount float64, remark string, expiresAt *time.Time) error {
 	if account == "" || account == "compute" {
-		return s.billing.AdjustBalance(ctx, userID, amount, remark)
+		return s.billing.AdjustBalanceWithExpiry(ctx, userID, amount, remark, expiresAt)
 	}
 	if account != "cash" {
 		return fmt.Errorf("无效的余额账户")

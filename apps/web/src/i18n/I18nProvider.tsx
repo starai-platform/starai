@@ -216,7 +216,8 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       const fallbackZh = usableTranslation(dictionaries["zh-CN"]?.[key as TranslationKey]);
       const own = overrideCurrent || keyCurrent || current;
       const sourceFallback = !own && locale !== "zh-CN" ? translateBuiltinSource(String(key), locale, dictionaries, sourceTranslations) : "";
-      return interpolate(String(own || sourceFallback || overrideEn || fallbackEn || overrideZh || fallbackZh || key), vars);
+      const resolved = String(own || sourceFallback || overrideEn || fallbackEn || overrideZh || fallbackZh || "");
+      return interpolate(resolved, vars);
     },
     [locale, overrides]
   );

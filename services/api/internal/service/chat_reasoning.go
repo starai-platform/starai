@@ -277,13 +277,35 @@ func chatRouteRequest(req runtime.ChatRequest, model *ModelFull, route ModelRout
 	}
 	req.Model = route.UpstreamModel
 	req.Extra = extra
+	req.Temperature = ChatTemperature(effective, req.Temperature)
+	if req.Temperature == nil {
+		delete(req.Extra, "temperature")
+	}
 	cfg := chatReasoningConfig(effective)
-	if _, explicit := params["deep_think"]; explicit {
-		name := strings.ToLower(route.UpstreamModel)
-		if cfg["omit_temperature"] == true || strings.HasPrefix(stringValue(cfg["mode"]), "claude_") || strings.HasPrefix(name, "gpt-5") || strings.HasPrefix(name, "gpt-6") || strings.HasPrefix(name, "o3") || strings.HasPrefix(name, "o4") {
-			req.Temperature = nil
-			delete(req.Extra, "temperature")
-		}
+	if _, explicit := params["deep_think"]; explicit && strings.HasPrefix(stringValue(cfg["mode"]), "claude_") {
+		req.Temperature = nil
+		delete(req.Extra, "temperature")
 	}
 	return req, nil
+}
+
+// ChatTemperature drops sampling temperature for models that reject the field.
+// GPT-5, GPT-6, o3 and o4 return 400 when temperature is present, including the
+// multi-model collaboration path that does not use a per-model route.
+func ChatTemperature(model *ModelFull, requested *float64) *float64 {
+	if requested == nil || chatModelRejectsTemperature(model) {
+		return nil
+	}
+	return requested
+}
+
+func chatModelRejectsTemperature(model *ModelFull) bool {
+	if model == nil {
+		return false
+	}
+	if chatReasoningConfig(model)["omit_temperature"] == true {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(model.NewAPIModel))
+	return strings.HasPrefix(name, "gpt-5") || strings.HasPrefix(name, "gpt-6") || strings.HasPrefix(name, "o3") || strings.HasPrefix(name, "o4")
 }

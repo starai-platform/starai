@@ -71,11 +71,22 @@ export default function ChannelPresetsPage() {
     setShow(true);
   };
 
+  const chatModels = models
+    .filter((m) => m.is_enabled && m.category === "chat" && m.code !== "multi_collab_chat")
+    .sort((a, b) => a.sort_order - b.sort_order || a.display_name.localeCompare(b.display_name));
+  const selectableCodes = new Set(chatModels.map((item) => item.code));
+  const visibleModelCodes = (codes: string[]) => (models.length === 0 ? codes : codes.filter((code) => selectableCodes.has(code)));
+
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr("");
-    const answerCodes = form.answer_model_codes?.length ? form.answer_model_codes : form.model_codes || [];
-    const summaryCodes = form.summary_model_codes || [];
+    if (models.length === 0) {
+      setErr("聊天模型列表还没加载完成，请稍后再保存");
+      return;
+    }
+    const answerSource = form.answer_model_codes?.length ? form.answer_model_codes : form.model_codes || [];
+    const answerCodes = visibleModelCodes(answerSource);
+    const summaryCodes = visibleModelCodes(form.summary_model_codes || []);
     if (answerCodes.length < 2) {
       setErr("问答模型至少选择 2 个");
       return;
@@ -105,10 +116,6 @@ export default function ChannelPresetsPage() {
     }
   };
 
-  const chatModels = models
-    .filter((m) => m.is_enabled && m.category === "chat" && m.code !== "multi_collab_chat")
-    .sort((a, b) => a.sort_order - b.sort_order || a.display_name.localeCompare(b.display_name));
-
   const toggleModelCode = (field: "answer_model_codes" | "summary_model_codes", code: string) => {
     setForm((prev) => {
       const selected = prev[field] || [];
@@ -131,6 +138,7 @@ export default function ChannelPresetsPage() {
     min: number;
   }) => {
     const selectedCodes = form[field] || [];
+    const visibleCount = visibleModelCodes(selectedCodes).length;
     return (
       <div>
         <div className="flex items-center justify-between gap-3 mb-2">
@@ -138,8 +146,8 @@ export default function ChannelPresetsPage() {
             <label className="text-xs text-gray-500">{title}</label>
             <div className="text-[11px] text-gray-400 mt-1">{hint}</div>
           </div>
-          <span className={`text-xs ${selectedCodes.length < min ? "text-red-500" : "text-gray-500"}`}>
-            已选 {selectedCodes.length} 个 / 最少 {min} 个
+          <span className={`text-xs ${visibleCount < min ? "text-red-500" : "text-gray-500"}`}>
+            已选 {visibleCount} 个 / 最少 {min} 个
           </span>
         </div>
         {chatModels.length === 0 ? (
@@ -281,7 +289,7 @@ export default function ChannelPresetsPage() {
                 <td className="px-4 py-3">{p.name}</td>
                 <td className="px-4 py-3 text-xs text-gray-500">{p.strategy}</td>
                 <td className="px-4 py-3 text-xs text-gray-600">
-                  {(p.answer_model_codes?.length || p.model_codes?.length || 0)} / {(p.summary_model_codes?.length || 0)}
+                  {visibleModelCodes(p.answer_model_codes?.length ? p.answer_model_codes : p.model_codes || []).length} / {visibleModelCodes(p.summary_model_codes || []).length}
                 </td>
                 <td className="px-4 py-3">{p.is_fallback_enabled ? "是" : "否"}</td>
                 <td className="px-4 py-3">{p.is_enabled ? <span className="text-green-600">启用</span> : <span className="text-gray-400">禁用</span>}</td>

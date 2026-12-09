@@ -67,6 +67,9 @@ async function parseResponse<T>(res: Response, fallback: string): Promise<T> {
   try {
     json = raw ? JSON.parse(raw) : null;
   } catch {
+    if (res.status === 413) {
+      throw new Error(`${fallback}：请求过大，服务器拒绝接收`);
+    }
     if (res.status >= 500 && /cloudflare|bad gateway|gateway time-?out|web server is down|host error/i.test(raw)) {
       throw new Error(`${fallback}：服务网关暂时异常，请稍后重试`);
     }

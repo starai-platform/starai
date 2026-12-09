@@ -75,19 +75,21 @@ export function PhotoStudioTopBar({ workflowCode, onNewTask, onLoadHistory, hist
   };
 
   return (
-    <div className="relative flex shrink-0 items-center gap-2">
+    <div className="relative z-40 flex shrink-0 items-center gap-2">
       <button type="button" onClick={() => onNewTask?.()} className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3 text-sm font-semibold text-dark shadow-sm"><Plus size={15} />{ts("新任务")}</button>
-      <button type="button" onClick={toggleHistory} className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-gray-100 bg-white px-3 text-sm text-gray-600 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"><History size={15} />{ts("历史")}</button>
-      {historyOpen && (
-        <div className="absolute left-0 top-11 z-40 w-[320px] max-h-[60vh] overflow-y-auto rounded-2xl border border-gray-100 bg-white p-2 shadow-xl dark:border-white/10 dark:bg-gray-900">
-          {historyError ? <div className="p-4 text-xs text-red-500">{historyError}</div> : historyItems.length === 0 ? <div className="p-5 text-center text-xs text-gray-400">{ts("暂无历史任务")}</div> : historyItems.map((item) => (
-            <button key={item.public_id} type="button" onClick={() => { setHistoryOpen(false); onLoadHistory?.(item.public_id); }} className="w-full rounded-xl px-3 py-2 text-left hover:bg-gray-50 dark:hover:bg-white/5">
-              <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title || item.workflow_name || ts(historyFallbackTitle)}</div>
-              <div className="mt-0.5 text-[10px] text-gray-400">{new Date(item.created_at).toLocaleString()}</div>
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="relative">
+        <button type="button" onClick={toggleHistory} className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-gray-100 bg-white px-3 text-sm text-gray-600 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"><History size={15} />{ts("历史")}</button>
+        {historyOpen && (
+          <div className="fixed left-4 right-4 top-[108px] z-[60] max-h-[60vh] overflow-y-auto rounded-2xl border border-gray-100 bg-white p-2 shadow-xl sm:absolute sm:left-0 sm:right-auto sm:top-auto sm:mt-2 sm:w-[320px] dark:border-white/10 dark:bg-gray-900">
+            {historyError ? <div className="p-4 text-xs text-red-500">{historyError}</div> : historyItems.length === 0 ? <div className="p-5 text-center text-xs text-gray-400">{ts("暂无历史任务")}</div> : historyItems.map((item) => (
+              <button key={item.public_id} type="button" onClick={() => { setHistoryOpen(false); onLoadHistory?.(item.public_id); }} className="w-full rounded-xl px-3 py-2 text-left hover:bg-gray-50 dark:hover:bg-white/5">
+                <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title || item.workflow_name || ts(historyFallbackTitle)}</div>
+                <div className="mt-0.5 text-[10px] text-gray-400">{new Date(item.created_at).toLocaleString()}</div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

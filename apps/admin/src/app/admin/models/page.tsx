@@ -5,8 +5,10 @@ import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
 import { adminApi, adminUploadFile } from "@/lib/api";
 import { AdminPagination } from "@/components/AdminPagination";
+import { CHAT_PRICE_ROWS, displayCurrencyChoices, displayCurrencyValue, removeChatPriceValue, setChatBillingType, setChatPriceValue, setDisplayCurrency, withDisplayCurrency } from "@/lib/chat-price-rule";
 import { imageInterfaceType, withImageInterfaceType } from "@/lib/image-interface";
-import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, configureZexUploadProfile, clearMediaTemplateRuntime, clearTemplateConnection } from "@/lib/multimedia-templates";
+import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, applyNewApiSeedance, configureZexUploadProfile, clearMediaTemplateRuntime, clearTemplateConnection } from "@/lib/multimedia-templates";
+import { seedanceBillingLabel } from "@/lib/seedance-billing-label";
 
 // Keep lazy loading inside the form; suspending the page detaches its portal ref.
 const UpstreamIncludeEditor = dynamic(() => import("@/components/UpstreamIncludeEditor").then(module => module.UpstreamIncludeEditor), {
@@ -97,7 +99,7 @@ function canonicalTemplateVideoSize(value: unknown, fallback = "1280x720") {
 const buildMiniMaxH3PriceRule = (variant: MiniMaxH3Variant = "standard") => ({
   billing_type: "dynamic",
   strategy: "minimax_h3_seconds",
-  currency: "CNY",
+  currency: "算力",
   points_per_cny: 1,
   platform_multiplier: 1,
   default_resolution: variant === "max" ? "768P" : "2K",
@@ -118,7 +120,7 @@ const MODEL_BILLING_TYPES = ["per_request", "per_second", "per_token", "per_imag
 type ModelBillingType = (typeof MODEL_BILLING_TYPES)[number];
 
 function switchedPriceRule(current: Record<string, any>, billingType: ModelBillingType, dynamicDefault?: Record<string, any>) {
-  const currency = current.currency || "¥";
+  const currency = current.currency || "算力";
   if (billingType === "dynamic") return { ...(dynamicDefault || { fallback_cost: Number(current.fallback_cost ?? 1) || 1 }), billing_type: "dynamic", currency };
   if (billingType === "per_token") {
     return {
@@ -207,12 +209,23 @@ const inferSeedanceVariant = (
   return "standard";
 };
 
+const seedancePanelTitle = (modelName: string, runtimeRule?: Record<string, any>, selectedTemplateKey?: string) => {
+  const templateKey = String(runtimeRule?.template_key || selectedTemplateKey || "");
+  const template = MULTIMEDIA_TEMPLATES.find((item) => item.key === templateKey);
+  return seedanceBillingLabel({
+    modelName,
+    templateKey,
+    templateLabel: template?.label,
+    variantLabel: getSeedanceVariantConfig(inferSeedanceVariant(modelName, runtimeRule, templateKey)).label,
+  });
+};
+
 const buildSeedancePriceRule = (variant: SeedanceVariant) => {
   const config = getSeedanceVariantConfig(variant);
   return {
     billing_type: "dynamic",
     strategy: "seedance_2_tokens",
-    currency: "¥",
+    currency: "算力",
     points_per_cny: 1,
     platform_multiplier: 1,
     default_resolution: "720p",
@@ -309,6 +322,29 @@ function SeedancePriceInput({
         onChange={(event) => onChange(Math.max(0, Number(event.target.value) || 0))}
       />
     </label>
+  );
+}
+
+function BillingUnitField({
+  value,
+  onChange,
+}: {
+  value: unknown;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="w-40 text-xs text-gray-500">
+      展示单位
+      <select
+        className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm"
+        value={displayCurrencyValue(value)}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {displayCurrencyChoices(value).map((item) => (
+          <option key={item.value} value={item.value}>{item.label}</option>
+        ))}
+      </select>
+    </div>
   );
 }
 
@@ -612,7 +648,7 @@ const emptyForm: FormState = {
     2
   ),
   price_rule:
-    '{"billing_type":"per_token","currency":"¥","input_price_per_m":2,"output_price_per_m":8,"cache_read_price_per_m":0.2}',
+    '{"billing_type":"per_token","currency":"算力","input_price_per_m":2,"output_price_per_m":8,"cache_read_price_per_m":0.2}',
   runtime_rule: '{"capabilities":{"web_search":false,"deep_think":false}}',
 };
 
@@ -988,7 +1024,7 @@ export default function ModelsPage() {
     new_api_endpoint: "",
     input_schema: "{}",
     new_api_extra_params: "{}",
-    price_rule: JSON.stringify({ billing_type: "per_token", currency: "¥", input_price_per_m: 0, output_price_per_m: 0 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_token", currency: "算力", input_price_per_m: 0, output_price_per_m: 0 }, null, 2),
     runtime_rule: JSON.stringify(
       { ...safeParseJson(prev.runtime_rule, {}), capabilities: { web_search: false, deep_think: false } },
       null,
@@ -1198,7 +1234,7 @@ export default function ModelsPage() {
           upstream: { ...upstream, adapter: "openai_images", edit_endpoint: "/v1/images/edits" },
           capabilities: { ...(rr.capabilities || {}), reference_images: true, web_search: false, deep_think: false },
         }, null, 2),
-        price_rule: JSON.stringify({ billing_type: "per_image", currency: "¥", unit_price: 0.01 }, null, 2),
+        price_rule: JSON.stringify({ billing_type: "per_image", currency: "算力", unit_price: 0.01 }, null, 2),
       };
     }
     const isBanana = preset.key === "banana_async";
@@ -1251,7 +1287,7 @@ export default function ModelsPage() {
         poll_interval_sec: isAsync ? 5 : null,
         poll_timeout_sec: isAsync ? 3600 : null,
       }),
-      price_rule: JSON.stringify({ billing_type: "per_image", currency: "¥", unit_price: 0.01, unit_price_by_size: { "1K": 0.01, "2K": 0.01, "4K": 0.01 } }, null, 2),
+      price_rule: JSON.stringify({ billing_type: "per_image", currency: "算力", unit_price: 0.01, unit_price_by_size: { "1K": 0.01, "2K": 0.01, "4K": 0.01 } }, null, 2),
     };
   };
 
@@ -1286,7 +1322,7 @@ export default function ModelsPage() {
       upstream: { adapter: "aliyun_qwen_image_v3", map: { prompt: "input.prompt" }, request_timeout_sec: 300 },
       capabilities: { web_search: false, deep_think: false },
     }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_image", currency: "¥", unit_price: 0.01 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_image", currency: "算力", unit_price: 0.01 }, null, 2),
   });
 
   const VIDEO_PROFILES = [
@@ -1612,7 +1648,7 @@ export default function ModelsPage() {
       2
     ),
     default_params: JSON.stringify({ voice_id: "Chinese (Mandarin)_Warm_Bestie", emotion: "auto", speed: 1, format: "mp3" }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_token", currency: "¥", input_price_per_m: 2, output_price_per_m: 4 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_token", currency: "算力", input_price_per_m: 2, output_price_per_m: 4 }, null, 2),
   });
 
   const applyAudioYunwuMinimaxSpeechStandard = (prev: FormState): FormState => ({
@@ -1727,7 +1763,7 @@ export default function ModelsPage() {
       2
     ),
     default_params: JSON.stringify({ count: 1, voice_id: "male-qn-qingse", emotion: "auto", speed: 1.15, format: "mp3" }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_token", currency: "¥", input_price_per_m: 2, output_price_per_m: 4 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_token", currency: "算力", input_price_per_m: 2, output_price_per_m: 4 }, null, 2),
   });
 
   const applyAudioMinimaxOfficialSpeechStandard = (prev: FormState): FormState => {
@@ -1951,7 +1987,7 @@ export default function ModelsPage() {
       2
     ),
     default_params: JSON.stringify({ format: "mp3", sample_rate: 44100, bitrate: 256000 }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_request", currency: "¥", unit_price: 1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_request", currency: "算力", unit_price: 1 }, null, 2),
   });
 
   const applyAudioMinimaxOfficialMusicStandard = (prev: FormState): FormState => ({
@@ -2096,7 +2132,7 @@ export default function ModelsPage() {
       null,
       2
     ),
-    price_rule: JSON.stringify({ billing_type: "per_request", currency: "¥", unit_price: 1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_request", currency: "算力", unit_price: 1 }, null, 2),
   });
 
   const aliyunAudioConnection = (extra: string) => setConnection(extra, {
@@ -2141,7 +2177,7 @@ export default function ModelsPage() {
         },
       }, null, 2),
       default_params: JSON.stringify({ voice, format: "wav", sample_rate: 24000 }, null, 2),
-      price_rule: JSON.stringify({ billing_type: "per_token", currency: "¥", input_price_per_m: 2, output_price_per_m: 4 }, null, 2),
+      price_rule: JSON.stringify({ billing_type: "per_token", currency: "算力", input_price_per_m: 2, output_price_per_m: 4 }, null, 2),
     };
   };
 
@@ -2174,7 +2210,7 @@ export default function ModelsPage() {
       },
     }, null, 2),
     default_params: JSON.stringify({ gender: "female", is_instrumental: false, format: "mp3", enable_aigc_watermark: false }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_request", currency: "¥", unit_price: 1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_request", currency: "算力", unit_price: 1 }, null, 2),
   });
 
   const applyVideoStandard = (prev: FormState): FormState => ({
@@ -2271,7 +2307,7 @@ export default function ModelsPage() {
       },
       capabilities: { web_search: false, deep_think: false },
     }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_request", currency: "¥", unit_price: 1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_request", currency: "算力", unit_price: 1 }, null, 2),
   });
 
   const applyDolaSeedance2 = (prev: FormState): FormState => ({
@@ -2389,7 +2425,7 @@ export default function ModelsPage() {
       upstream: { adapter: "aliyun_video_generation", poll_path: "/api/v1/tasks/{id}", poll_interval_sec: 15, poll_timeout_sec: 1800, request_timeout_sec: 120 },
       capabilities: { web_search: false, deep_think: false },
     }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_second", currency: "¥", unit_price: 0.1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_second", currency: "算力", unit_price: 0.1 }, null, 2),
   });
 
   const applyAliyunWan3Video = (prev: FormState): FormState => ({
@@ -2422,7 +2458,7 @@ export default function ModelsPage() {
       upstream: { adapter: "aliyun_video_generation", poll_path: "/api/v1/tasks/{id}", poll_interval_sec: 15, poll_timeout_sec: 1800, request_timeout_sec: 120 },
       capabilities: { web_search: false, deep_think: false },
     }, null, 2),
-    price_rule: JSON.stringify({ billing_type: "per_second", currency: "¥", unit_price: 0.1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_second", currency: "算力", unit_price: 0.1 }, null, 2),
   });
 
   const applyVeoReferenceV1 = (prev: FormState): FormState => ({
@@ -2525,7 +2561,7 @@ export default function ModelsPage() {
       null,
       2
     ),
-    price_rule: JSON.stringify({ billing_type: "per_request", currency: "¥", unit_price: 1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_request", currency: "算力", unit_price: 1 }, null, 2),
   });
 
   const applyVeoFramePairV1 = (prev: FormState): FormState => ({
@@ -2603,7 +2639,7 @@ export default function ModelsPage() {
       null,
       2
     ),
-    price_rule: JSON.stringify({ billing_type: "per_request", currency: "¥", unit_price: 1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_request", currency: "算力", unit_price: 1 }, null, 2),
   });
 
   const applyOmniReferenceV1 = (prev: FormState): FormState => ({
@@ -2697,7 +2733,7 @@ export default function ModelsPage() {
       null,
       2
     ),
-    price_rule: JSON.stringify({ billing_type: "per_request", currency: "¥", unit_price: 1 }, null, 2),
+    price_rule: JSON.stringify({ billing_type: "per_request", currency: "算力", unit_price: 1 }, null, 2),
   });
 
   const applyOctopusSDMiniV1 = (prev: FormState): FormState => {
@@ -3132,15 +3168,24 @@ export default function ModelsPage() {
       const schemaResolutions = Array.isArray(parsedInputSchema?.properties?.resolution?.enum)
         ? parsedInputSchema.properties.resolution.enum.map(String)
         : [];
-      const unsupportedResolution = schemaResolutions.find((resolution: string) => !config.resolutions.includes(resolution));
+      const templateKey = String(parsedRuntimeRule?.template_key || videoTemplateKey || "");
+      const resolutionAllowList = templateKey === "newapi_seedance_2_standard"
+        ? ["480p", "720p", "1080p", "4k"]
+        : templateKey === "newapi_seedance_2_mini" || templateKey === "newapi_seedance_2_fast"
+          ? ["480p", "720p"]
+          : templateKey.startsWith("newapi_seedance_")
+            ? ["480p", "720p", "1080p"]
+            : config.resolutions;
+      const billingLabel = seedancePanelTitle(form.new_api_model, parsedRuntimeRule, videoTemplateKey);
+      const unsupportedResolution = schemaResolutions.find((resolution: string) => !resolutionAllowList.includes(resolution));
       if (unsupportedResolution) {
-        setErr(`Seedance 2.0 ${config.label} 不支持 ${unsupportedResolution}，请重新应用对应标准模板`);
+        setErr(`${billingLabel} 不支持 ${unsupportedResolution}，请重新应用对应标准模板`);
         return;
       }
       if (parsedPriceRule.billing_type === "dynamic" && parsedPriceRule.strategy === "seedance_2_tokens") {
         const defaultResolution = String(parsedPriceRule.default_resolution || "");
         if (!config.resolutions.includes(defaultResolution)) {
-          setErr(`Seedance 2.0 ${config.label} 默认分辨率必须是 ${config.resolutions.join(" / ")}`);
+          setErr(`${billingLabel} 默认分辨率必须是 ${config.resolutions.join(" / ")}`);
           return;
         }
         const invalidResolution = config.resolutions.find((resolution) => {
@@ -3150,7 +3195,7 @@ export default function ModelsPage() {
           return tokens <= 0 || withoutVideo <= 0 || withVideo <= 0;
         });
         if (invalidResolution) {
-          setErr(`Seedance 2.0 ${config.label} 的 ${invalidResolution} Token/秒及两档价格必须大于 0`);
+          setErr(`${billingLabel} 的 ${invalidResolution} Token/秒及两档价格必须大于 0`);
           return;
         }
       }
@@ -3158,7 +3203,7 @@ export default function ModelsPage() {
         ? parsedInputSchema.properties.generation_mode.enum.map(String)
         : [];
       if (!config.allowDraftTask && generationModes.includes("draft_task")) {
-        setErr("Seedance 2.0 Mini 不支持样片任务 ID，请重新应用 Mini 标准模板");
+        setErr(`${billingLabel} 不支持样片任务 ID，请重新应用 Mini 标准模板`);
         return;
       }
     }
@@ -3545,7 +3590,9 @@ export default function ModelsPage() {
           ? singleResultAudioParams(defaultParams as Record<string, unknown>)
           : defaultParams,
       new_api_extra_params: isMultiCollabForm ? {} : extraParams,
-      price_rule: priceRule,
+      price_rule: priceRule && typeof priceRule === "object" && !Array.isArray(priceRule)
+        ? withDisplayCurrency(priceRule as Record<string, unknown>)
+        : priceRule,
       runtime_rule:
         form.category === "image"
           ? {
@@ -3827,16 +3874,16 @@ export default function ModelsPage() {
     if (key === "unit_price" && resolutionPriceTiers.length > 0 && ["per_request", "per_second"].includes(price.billing_type) && !price.unit_price_by_duration) {
       price.unit_price_by_resolution = { ...Object.fromEntries(resolutionPriceTiers.map(tier => [tier, price.unit_price_by_resolution?.[tier] ?? price.unit_price ?? 0])), ...price.unit_price_by_resolution };
     }
-    return { ...prev, price_rule: JSON.stringify({ ...price, [key]: value }, null, 2) };
+    return { ...prev, price_rule: JSON.stringify({ ...price, currency: String(price.currency || "算力"), [key]: value }, null, 2) };
   });
   const setVideoDurationPrice = (duration: number, value: number) => setForm((prev) => {
     const price = safeParseJson(prev.price_rule, {}) as Record<string, any>;
-    return { ...prev, price_rule: JSON.stringify({ ...price, unit_price_by_duration: { ...price.unit_price_by_duration, [duration]: value } }, null, 2) };
+    return { ...prev, price_rule: JSON.stringify({ ...price, currency: String(price.currency || "算力"), unit_price_by_duration: { ...price.unit_price_by_duration, [duration]: value } }, null, 2) };
   });
   const setVideoResolutionPrice = (resolution: string, value: number) => setForm((prev) => {
     const price = safeParseJson(prev.price_rule, {}) as Record<string, any>;
     const prices = Object.fromEntries(resolutionPriceTiers.map((tier) => [tier, price.unit_price_by_resolution?.[tier] ?? price.unit_price ?? 0]));
-    return { ...prev, price_rule: JSON.stringify({ ...price, unit_price_by_resolution: { ...prices, ...price.unit_price_by_resolution, [resolution]: value } }, null, 2) };
+    return { ...prev, price_rule: JSON.stringify({ ...price, currency: String(price.currency || "算力"), unit_price_by_resolution: { ...prices, ...price.unit_price_by_resolution, [resolution]: value } }, null, 2) };
   });
   const setMiniMaxH3PriceValue = (key: string, value: string | number) => {
     setForm((prev) => {
@@ -3846,6 +3893,7 @@ export default function ModelsPage() {
         price_rule: JSON.stringify({
           ...buildMiniMaxH3PriceRule(miniMaxH3Variant),
           ...current,
+          currency: String(current.currency || "算力"),
           [key]: value,
           rates_per_second: {
             ...buildMiniMaxH3PriceRule(miniMaxH3Variant).rates_per_second,
@@ -3863,6 +3911,7 @@ export default function ModelsPage() {
         price_rule: JSON.stringify({
           ...buildMiniMaxH3PriceRule(miniMaxH3Variant),
           ...current,
+          currency: String(current.currency || "算力"),
           [rateKey]: {
             ...(buildMiniMaxH3PriceRule(miniMaxH3Variant) as Record<string, any>)[rateKey],
             ...(current[rateKey] || {}),
@@ -4405,7 +4454,7 @@ export default function ModelsPage() {
                 <div>
                   <div className="text-sm font-semibold text-gray-900">默认渠道预设</div>
                   <div className="text-xs text-gray-500 mt-1">
-                    多模型协作是前台入口，不需要填写上游接入地址。这里仅选择默认使用的渠道预设；参与模型列表请到「渠道预设」页面维护。
+                    多模型协作是前台入口，不需要填写上游接入地址。实际扣费使用参与对话模型的算力售价。这里仅选择默认使用的渠道预设；参与模型列表请到「渠道预设」页面维护。
                   </div>
                 </div>
                 <div className="text-xs text-amber-700 bg-white/70 border border-amber-100 rounded-xl px-3 py-2">
@@ -4611,6 +4660,10 @@ export default function ModelsPage() {
                   </select>
                   {MULTIMEDIA_TEMPLATES.find((item) => item.key === imagePresetKey()) && <p className="mt-2 text-xs leading-5 text-gray-600">{MULTIMEDIA_TEMPLATES.find((item) => item.key === imagePresetKey())?.description} 新兼容模板售价为 0，请配置售价与线路成本后启用。</p>}
                   {MULTIMEDIA_TEMPLATES.some((item) => item.key === imagePresetKey()) && <div className="mt-3 rounded-xl border border-cyan-200 bg-cyan-50/50 p-3">
+                    <BillingUnitField
+                      value={currentPriceRule.currency}
+                      onChange={(value) => setVideoPriceValue("currency", value)}
+                    />
                     <label className="text-xs text-gray-500">用户售价计费方式<select className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm" value={videoBillingType} onChange={(e) => setVideoBillingType(e.target.value as ModelBillingType)}><option value="per_image">按张</option><option value="per_request">按次</option><option value="per_token">按 Token</option><option value="per_second">按秒（需上游时长用量）</option></select></label>
                     <div className="mt-3 flex flex-wrap gap-3">{videoBillingType === "per_token" ? <>
                       <SeedancePriceInput label="输入算力 / 1M Token" value={Number(currentPriceRule.input_price_per_m ?? 0)} step={0.01} onChange={(value) => setVideoPriceValue("input_price_per_m", value)} />
@@ -4735,7 +4788,7 @@ export default function ModelsPage() {
                         <tr>
                           <th className="px-3 py-2 text-left">前台档位</th>
                           <th className="px-3 py-2 text-left">上游模型 ID</th>
-                          <th className="px-3 py-2 text-left">用户售价 / 张</th>
+                          <th className="px-3 py-2 text-left">算力 / 张</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -4796,7 +4849,7 @@ export default function ModelsPage() {
                                         price_rule: JSON.stringify({
                                           ...current,
                                           billing_type: "per_image",
-                                          currency: current.currency || "¥",
+                                          currency: current.currency || "算力",
                                           unit_price: tier === "1K" ? price : Number(current.unit_price ?? price),
                                           unit_price_by_size: { ...(current.unit_price_by_size || {}), [tier]: price },
                                         }, null, 2),
@@ -4811,13 +4864,27 @@ export default function ModelsPage() {
                       </tbody>
                     </table>
                     <div className="border-t border-emerald-100 px-3 py-2 text-[11px] text-gray-500">
+                      展示单位只影响前台价格文案，实际扣费仍按算力余额计算。
+                    </div>
+                    <div className="border-t border-emerald-100 px-3 py-2 text-[11px] text-gray-500">
                       {isOtuapiImageForm() ? "章鱼哥接口的清晰度与模型路由按文档自动配置；售价仍可逐档调整。" : "前台只展示一个平台模型；用户选择档位后，系统按上游模型 ID 路由，并按该行售价扣费。未填写的上游 ID 回退到主模型。"}
                     </div>
                   </div>
                 )}
                 {(isAliyunQwenImageForm() || isOpenAIImagesForm()) && (
                   <div>
-                    <label className="text-xs text-gray-500">每张扣费</label>
+                    <BillingUnitField
+                      value={(safeParseJson(form.price_rule, {}) as Record<string, unknown>).currency}
+                      onChange={(value) => setForm((prev) => ({
+                        ...prev,
+                        price_rule: JSON.stringify(
+                          setDisplayCurrency(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, value),
+                          null,
+                          2
+                        ),
+                      }))}
+                    />
+                    <label className="text-xs text-gray-500">每张价格</label>
                     <input
                       type="number"
                       min={0}
@@ -4839,6 +4906,99 @@ export default function ModelsPage() {
                   无参考图时按 OpenAI Images Generations JSON 请求；上传参考图后自动切换到 <code className="rounded bg-white px-1 py-0.5">/v1/images/edits</code>，以 <code className="rounded bg-white px-1 py-0.5">image / image[]</code> multipart 文件上传。不会透传 <code className="rounded bg-white px-1 py-0.5">aspect_ratio / image_size / 1K / 2K / 4K</code> 等章鱼哥参数。
                 </div>
               )}
+            </div>
+          )}
+          {form.category === "chat" && (
+            <div className="col-span-2 rounded-2xl border border-cyan-200 bg-cyan-50/50 p-4">
+              <div className="text-sm font-semibold text-gray-900">对话价格</div>
+              <div className="mt-3 flex flex-wrap items-end gap-3">
+                <label className="min-w-[180px] flex-1 text-xs text-gray-500">
+                  计费方式
+                  <select
+                    className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm"
+                    value={currentPriceRule.billing_type === "per_request" ? "per_request" : "per_token"}
+                    onChange={(event) => setForm((prev) => ({
+                      ...prev,
+                      price_rule: JSON.stringify(setChatBillingType(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, event.target.value as "per_token" | "per_request"), null, 2),
+                    }))}
+                  >
+                    <option value="per_token">按 Token</option>
+                    <option value="per_request">按次</option>
+                  </select>
+                </label>
+                <BillingUnitField
+                  value={currentPriceRule.currency}
+                  onChange={(value) => setForm((prev) => ({
+                    ...prev,
+                    price_rule: JSON.stringify(
+                      setDisplayCurrency(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, value),
+                      null,
+                      2
+                    ),
+                  }))}
+                />
+              </div>
+              {currentPriceRule.billing_type === "per_request" ? (
+                <div className="mt-3 max-w-xs">
+                  <SeedancePriceInput
+                    label="每次算力"
+                    value={Number(currentPriceRule.unit_price ?? 0)}
+                    step={0.01}
+                    onChange={(value) => setForm((prev) => ({
+                      ...prev,
+                      price_rule: JSON.stringify(setChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, "unit_price", value), null, 2),
+                    }))}
+                  />
+                </div>
+              ) : (
+                <div className="mt-3 space-y-2">
+                  {CHAT_PRICE_ROWS.filter((row) => !row.removable || Object.prototype.hasOwnProperty.call(currentPriceRule, row.key)).map((row) => (
+                    <div key={row.key} className="flex items-end gap-2">
+                      <div className="min-w-[220px] flex-1">
+                        <SeedancePriceInput
+                          label={row.label}
+                          value={Number(currentPriceRule[row.key] ?? 0)}
+                          step={0.01}
+                          onChange={(value) => setForm((prev) => ({
+                            ...prev,
+                            price_rule: JSON.stringify(setChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, row.key, value), null, 2),
+                          }))}
+                        />
+                      </div>
+                      {row.removable && (
+                        <button
+                          type="button"
+                          className="mb-0.5 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-red-600 hover:bg-red-50"
+                          onClick={() => setForm((prev) => ({
+                            ...prev,
+                            price_rule: JSON.stringify(removeChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, row.key), null, 2),
+                          }))}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {CHAT_PRICE_ROWS.filter((row) => row.removable && !Object.prototype.hasOwnProperty.call(currentPriceRule, row.key)).map((row) => (
+                      <button
+                        key={row.key}
+                        type="button"
+                        className="rounded-lg border border-cyan-200 bg-white px-3 py-1.5 text-xs text-cyan-700 hover:bg-cyan-50"
+                        onClick={() => setForm((prev) => ({
+                          ...prev,
+                          price_rule: JSON.stringify(setChatPriceValue(safeParseJson(prev.price_rule, {}) as Record<string, unknown>, row.key, 0), null, 2),
+                        }))}
+                      >
+                        添加{row.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <p className="mt-2 text-[11px] leading-5 text-gray-500">
+                按 Token 时，数字是每 100 万 Token 的价格，展示单位可选算力、人民币或美元。输入和输出会保留；缓存读取、缓存写入和附加费可以添加或删除。删掉缓存项后，这部分按输入价结算。展示单位只影响前台文案，实际仍从算力余额扣费。
+              </p>
             </div>
           )}
           <div className="col-span-2 bg-gray-50 border rounded-2xl p-4">
@@ -4911,6 +5071,10 @@ export default function ModelsPage() {
                       onChange={(e) => {
                         const value = e.target.value;
                         setVideoTemplateKey(value);
+                        if (value.startsWith("newapi_seedance_")) {
+                          setForm((prev) => applyNewApiSeedance(prev, value));
+                          return;
+                        }
                         if (MULTIMEDIA_TEMPLATES.some((item) => item.key === value)) {
                           setForm((prev) => applyMultimediaTemplate(prev, value));
                           return;
@@ -4973,6 +5137,10 @@ export default function ModelsPage() {
                         type="button"
                         className="shrink-0 rounded-lg border border-cyan-200 bg-white px-3 py-2 text-xs font-medium text-cyan-700 hover:bg-cyan-50"
                         onClick={() => {
+                          if (videoTemplateKey.startsWith("newapi_seedance_")) {
+                            setForm((prev) => applyNewApiSeedance(prev, videoTemplateKey));
+                            return;
+                          }
                           if (MULTIMEDIA_TEMPLATES.some((item) => item.key === videoTemplateKey)) {
                             setForm((prev) => applyMultimediaTemplate(prev, videoTemplateKey));
                             return;
@@ -5053,13 +5221,13 @@ export default function ModelsPage() {
                     {videoBillingType === "dynamic" && !isSeedanceDynamicPrice && !isMiniMaxH3DynamicPrice && (
                       <SeedancePriceInput label="动态估价兜底算力" value={Number(currentPriceRule.fallback_cost ?? 1)} step={0.01} onChange={(value) => setVideoPriceValue("fallback_cost", value)} />
                     )}
-                    <label className="w-28 text-xs text-gray-500">
-                      币种
-                      <input className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm" value={String(currentPriceRule.currency || "POINT")} onChange={(e) => setVideoPriceValue("currency", e.target.value)} />
-                    </label>
+                    <BillingUnitField
+                      value={currentPriceRule.currency}
+                      onChange={(value) => setVideoPriceValue("currency", value)}
+                    />
                   </div>
                   <div className="mt-2 text-[11px] leading-5 text-gray-500">
-                    这里控制向用户扣费的模型价格规则；上游成本仍在“上游线路”的成本计费方式中独立配置。
+                    这里的数值仍按算力扣费；展示单位只影响前台价格文案。动态模型的上游人民币成本在下方「线路成本换算」中单独填写。
                     {resolutionPriceTiers.length > 0 && ["per_request", "per_second"].includes(videoBillingType) && (videoBillingType === "per_request" ? " 按次：按用户选择的分辨率收取固定费用，不乘视频时长。" : " 按秒：按用户选择的分辨率单价乘视频时长。")}
                     {resolutionPriceTiers.length > 0 && ["per_request", "per_second"].includes(videoBillingType) && " 未匹配已配置分辨率时使用其他情况单价；新增分辨率选项后可分别设置价格。"}
                     {(isSeedanceVideoForm || isMiniMaxH3VideoForm) && videoBillingType !== "dynamic" && " 可随时切回动态规则以按官方用量精确计费。"}
@@ -5069,10 +5237,10 @@ export default function ModelsPage() {
                   <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
                     <div>
                       <div className="text-sm font-semibold text-gray-900">
-                        Seedance 2.0 {seedanceVariantConfig.label} 动态计费
+                        {seedancePanelTitle(form.new_api_model, currentRuntimeRule, videoTemplateKey)} 线路成本换算
                       </div>
                       <div className="mt-1 text-[11px] leading-5 text-gray-500">
-                        任务完成后优先按上游真实视频 Token 结算；预估阶段使用输出时长、分辨率及参考视频时长计算。
+                        这里填写上游人民币成本。用户扣费仍是算力：上游成本 ×（1 元换算算力）× 平台倍率。任务完成后优先按上游真实视频 Token 结算。
                       </div>
                     </div>
                     <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -5086,7 +5254,7 @@ export default function ModelsPage() {
                           {seedanceVariantConfig.resolutions.map((resolution) => <option key={resolution} value={resolution}>{resolution}</option>)}
                         </select>
                       </label>
-                      <SeedancePriceInput label="算力点/元" value={Number(seedancePriceRule.points_per_cny ?? 1)} step={0.01} onChange={(value) => setSeedanceScalar("points_per_cny", value)} />
+                      <SeedancePriceInput label="1 元换算算力" value={Number(seedancePriceRule.points_per_cny ?? 1)} step={0.01} onChange={(value) => setSeedanceScalar("points_per_cny", value)} />
                       <SeedancePriceInput label="平台倍率" value={Number(seedancePriceRule.platform_multiplier ?? 1)} step={0.01} onChange={(value) => setSeedanceScalar("platform_multiplier", value)} />
                       <SeedancePriceInput label="默认输入视频秒数" value={Number(seedancePriceRule.default_input_video_seconds ?? 4)} step={0.1} onChange={(value) => setSeedanceScalar("default_input_video_seconds", value)} />
                       <SeedancePriceInput label="估价兜底算力" value={Number(seedancePriceRule.fallback_cost ?? 0)} step={0.01} onChange={(value) => setSeedanceScalar("fallback_cost", value)} />
@@ -5097,8 +5265,8 @@ export default function ModelsPage() {
                           <tr>
                             <th className="px-3 py-2 text-left">分辨率</th>
                             <th className="px-3 py-2 text-left">输出 Token/秒</th>
-                            <th className="px-3 py-2 text-left">不含视频输入（元/1M Tokens）</th>
-                            <th className="px-3 py-2 text-left">含视频输入（元/1M Tokens）</th>
+                            <th className="px-3 py-2 text-left">上游成本：不含视频输入（元/1M Tokens）</th>
+                            <th className="px-3 py-2 text-left">上游成本：含视频输入（元/1M Tokens）</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -5120,15 +5288,16 @@ export default function ModelsPage() {
                       </table>
                     </div>
                     <div className="mt-3 text-[11px] text-gray-500">
-                      “含视频输入”不是 28 算力/秒；默认值 28 表示每百万输出 Token 的上游价格。平台最终换算为算力点并乘以平台倍率。
+                      “含视频输入”的默认值 28 是每百万输出 Token 的上游人民币成本，不是用户售价。前台按换算后的算力展示。
                     </div>
                   </div>
                 )}
                 {isMiniMaxH3DynamicPrice && (
                   <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-4">
                     <div>
-                      <div className="text-sm font-semibold text-gray-900">{form.new_api_model} V2 动态计费</div>
+                      <div className="text-sm font-semibold text-gray-900">{form.new_api_model} 线路成本换算</div>
                       <div className="mt-1 text-[11px] leading-5 text-gray-500">
+                        下面是上游人民币成本。用户扣费 = 上游成本 ×（1 元换算算力）× 平台倍率，余额只扣算力。
                         {miniMaxH3Variant === "max"
                           ? "H3-Max 的输出视频、输入视频分别按分辨率和秒数计费；图片从第 1 张起按张计费，音频免费。"
                           : "H3 的输出视频、输入视频分别按分辨率和秒数计费；图片前 5 张免费，超出部分按张计费，音频免费。"}
@@ -5136,15 +5305,15 @@ export default function ModelsPage() {
                     </div>
                     <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
                       {(miniMaxH3Variant === "max" ? ["480p", "768p"] : ["768p", "2k"]).map((resolution) => (
-                        <SeedancePriceInput key={`output-${resolution}`} label={`${resolution.toUpperCase()} 输出（元/秒）`} value={Number(minimaxH3PriceRule.rates_per_second?.[resolution] ?? 0)} step={0.01} onChange={(value) => setMiniMaxH3Rate(resolution, value)} />
+                        <SeedancePriceInput key={`output-${resolution}`} label={`${resolution.toUpperCase()} 上游输出成本（元/秒）`} value={Number(minimaxH3PriceRule.rates_per_second?.[resolution] ?? 0)} step={0.01} onChange={(value) => setMiniMaxH3Rate(resolution, value)} />
                       ))}
                       {(miniMaxH3Variant === "max" ? ["480p", "768p"] : ["768p", "2k"]).map((resolution) => (
-                        <SeedancePriceInput key={`input-${resolution}`} label={`${resolution.toUpperCase()} 输入视频（元/秒）`} value={Number(minimaxH3PriceRule.input_video_rates_per_second?.[resolution] ?? 0)} step={0.01} onChange={(value) => setMiniMaxH3Rate(resolution, value, "input_video_rates_per_second")} />
+                        <SeedancePriceInput key={`input-${resolution}`} label={`${resolution.toUpperCase()} 上游输入视频成本（元/秒）`} value={Number(minimaxH3PriceRule.input_video_rates_per_second?.[resolution] ?? 0)} step={0.01} onChange={(value) => setMiniMaxH3Rate(resolution, value, "input_video_rates_per_second")} />
                       ))}
                       <SeedancePriceInput label="免费参考图片数" value={Number(minimaxH3PriceRule.free_reference_images ?? (miniMaxH3Variant === "max" ? 0 : 5))} step={1} onChange={(value) => setMiniMaxH3PriceValue("free_reference_images", value)} />
-                      <SeedancePriceInput label="超额图片（元/张）" value={Number(minimaxH3PriceRule.excess_image_price ?? (miniMaxH3Variant === "max" ? 0.5 : 0.2))} step={0.01} onChange={(value) => setMiniMaxH3PriceValue("excess_image_price", value)} />
+                      <SeedancePriceInput label="超额图片上游成本（元/张）" value={Number(minimaxH3PriceRule.excess_image_price ?? (miniMaxH3Variant === "max" ? 0.5 : 0.2))} step={0.01} onChange={(value) => setMiniMaxH3PriceValue("excess_image_price", value)} />
                       <SeedancePriceInput label="默认参考视频秒数" value={Number(minimaxH3PriceRule.default_input_video_seconds ?? 4)} step={0.1} onChange={(value) => setMiniMaxH3PriceValue("default_input_video_seconds", value)} />
-                      <SeedancePriceInput label="算力点/元" value={Number(minimaxH3PriceRule.points_per_cny ?? 1)} step={0.01} onChange={(value) => setMiniMaxH3PriceValue("points_per_cny", value)} />
+                      <SeedancePriceInput label="1 元换算算力" value={Number(minimaxH3PriceRule.points_per_cny ?? 1)} step={0.01} onChange={(value) => setMiniMaxH3PriceValue("points_per_cny", value)} />
                       <SeedancePriceInput label="平台倍率" value={Number(minimaxH3PriceRule.platform_multiplier ?? 1)} step={0.01} onChange={(value) => setMiniMaxH3PriceValue("platform_multiplier", value)} />
                       <SeedancePriceInput label="估价兜底算力" value={Number(minimaxH3PriceRule.fallback_cost ?? (miniMaxH3Variant === "max" ? 2.5 : 4))} step={0.01} onChange={(value) => setMiniMaxH3PriceValue("fallback_cost", value)} />
                     </div>
@@ -5426,6 +5595,10 @@ export default function ModelsPage() {
                 </div>
                 <div className="rounded-xl border border-cyan-200 bg-cyan-50/50 p-4">
                   <div className="flex flex-wrap items-end gap-3">
+                    <BillingUnitField
+                      value={currentPriceRule.currency}
+                      onChange={(value) => setVideoPriceValue("currency", value)}
+                    />
                     <label className="min-w-[180px] flex-1 text-xs text-gray-500">用户售价计费方式
                       <select className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm" value={videoBillingType} onChange={(e) => setVideoBillingType(e.target.value as ModelBillingType)}>
                         <option value="per_request">按次</option><option value="per_second">按秒</option><option value="per_token">按 Token</option>
@@ -5832,9 +6005,9 @@ export default function ModelsPage() {
                 onChange={(e) => setForm({ ...form, price_rule: e.target.value })}
               />
               <div className="mt-1 text-[11px] text-gray-400 leading-relaxed">
-                按 token 计费可直接填「每 1M Tokens」价格：
+                对话、图片、视频、音频的用户售价都按算力填写，保存时会把计费单位写成算力。按 token 计费填「每 1M Tokens」的算力：
                 <code className="block mt-0.5 text-gray-500">
-                  {`{"billing_type":"per_token","currency":"¥","input_price_per_m":12.75,"output_price_per_m":63.75,"cache_read_price_per_m":1.275,"surcharge_per_m":1}`}
+                  {`{"billing_type":"per_token","currency":"算力","input_price_per_m":12.75,"output_price_per_m":63.75,"cache_read_price_per_m":1.275,"surcharge_per_m":1}`}
                 </code>
                 可选字段：cache_write_price_per_m（缓存写入）、surcharge_per_m（平台附加费，每 1M tokens 在真实费用上加收，如填 1 表示每百万 token 加收 1）。也兼容旧的 per-token 字段（input_price / output_price，单 token 价格）。
               </div>

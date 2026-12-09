@@ -7,6 +7,7 @@ import type { Model } from "@starai/shared-types";
 import { apiForLocaleCached } from "@/lib/api";
 import { CATEGORY_TAG, MODEL_ICONS } from "./categoryMeta";
 import { useI18n } from "@/i18n/I18nProvider";
+import { formatTokenAmount, upstreamCostToCompute } from "@/lib/clientIssueFixes";
 
 function num(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -110,6 +111,10 @@ export function PricingModal({
   const resolutionPrices = Object.entries(price?.unit_price_by_resolution || {}).map(([resolution, value]) => ({ resolution, price: num(value) }));
   const resolutionTierBilling = ["per_request", "per_second"].includes(billingType) && resolutionPrices.length > 0;
   const currency = typeof price?.currency === "string" && price.currency ? price.currency : "";
+  const toComputeText = (rate: number | null, digits = 2) => {
+    const compute = upstreamCostToCompute(rate, price);
+    return compute === null ? "--" : formatTokenAmount("", compute.toFixed(digits));
+  };
   const surchargePerM = num(price?.surcharge_per_m);
   const isSeedanceDynamic = billingType === "dynamic" && price?.strategy === "seedance_2_tokens";
   const isMiniMaxH3Dynamic = billingType === "dynamic" && price?.strategy === "minimax_h3_seconds";
@@ -342,9 +347,9 @@ export function PricingModal({
                       <div className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-white/5">
                         <div className="text-xs text-gray-400">{ts("2K 输出与参考视频")}</div>
                         <div className="mt-1 text-2xl font-bold text-gray-900 dark:text-gray-100">
-                          {minimaxH3Rate === null ? "--" : t("pricing.currencyCny", { value: minimaxH3Rate.toFixed(2) })}
+                          {toComputeText(minimaxH3Rate)}
                         </div>
-                        <div className="mt-1 text-xs text-gray-400">{ts(" / 秒")}</div>
+                        <div className="mt-1 text-xs text-gray-400">{ts("算力 / 秒")}</div>
                       </div>
                       <div className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-white/5">
                         <div className="text-xs text-gray-400">{ts("免费参考图片")}</div>
@@ -356,9 +361,9 @@ export function PricingModal({
                       <div className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-white/5">
                         <div className="text-xs text-gray-400">{ts("超额参考图片")}</div>
                         <div className="mt-1 text-2xl font-bold text-gray-900 dark:text-gray-100">
-                          {minimaxH3ExcessImagePrice === null ? "--" : t("pricing.currencyCny", { value: minimaxH3ExcessImagePrice.toFixed(2) })}
+                          {toComputeText(minimaxH3ExcessImagePrice)}
                         </div>
-                        <div className="mt-1 text-xs text-gray-400">{ts(" / 张")}</div>
+                        <div className="mt-1 text-xs text-gray-400">{ts("算力 / 张")}</div>
                       </div>
                     </div>
                   ) : isSeedanceDynamic ? (
@@ -369,11 +374,11 @@ export function PricingModal({
                           <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
                             <div>
                               <div className="text-gray-400">{ts("不含视频输入")}</div>
-                              <div className="mt-0.5 font-medium text-gray-700 dark:text-gray-200">{t("pricing.currencyCny", { value: row.withoutVideo ?? "--" })} / 1M Tokens</div>
+                              <div className="mt-0.5 font-medium text-gray-700 dark:text-gray-200">{toComputeText(row.withoutVideo)} / 1M Tokens</div>
                             </div>
                             <div>
                               <div className="text-gray-400">{ts("包含视频输入")}</div>
-                              <div className="mt-0.5 font-medium text-gray-700 dark:text-gray-200">{t("pricing.currencyCny", { value: row.withVideo ?? "--" })} / 1M Tokens</div>
+                              <div className="mt-0.5 font-medium text-gray-700 dark:text-gray-200">{toComputeText(row.withVideo)} / 1M Tokens</div>
                             </div>
                           </div>
                         </div>
@@ -385,7 +390,7 @@ export function PricingModal({
                         <div key={row.key} className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-white/5">
                           <div className="text-xs text-gray-400">{row.label}</div>
                           <div className="mt-1 text-2xl font-bold text-gray-900 dark:text-gray-100">
-                            {row.value === null ? "--" : `${currency}${formatPerM(row.value)}`}
+                            {row.value === null ? "--" : formatTokenAmount(currency, formatPerM(row.value))}
                           </div>
                           <div className="mt-1 text-xs text-gray-400">/ 1M Tokens</div>
                         </div>

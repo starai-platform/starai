@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Eye, EyeOff } from "lucide-react";
 import { api } from "@/lib/api";
+import { resolveApiTokenName } from "@/lib/clientIssueFixes";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { User } from "@starai/shared-types";
 
@@ -31,6 +32,8 @@ export default function SettingsPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState("");
 
+  const [showOldPwd, setShowOldPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
   const [oldPwd, setOldPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [pwdMsg, setPwdMsg] = useState("");
@@ -95,7 +98,7 @@ export default function SettingsPage() {
     try {
       const r = await api<{ token: string }>("/api/api-tokens", {
         method: "POST",
-        body: JSON.stringify({ name: tokenName }),
+        body: JSON.stringify({ name: resolveApiTokenName(tokenName, currentLocale) }),
       });
       setNewToken(r.token);
       setTokenName("");
@@ -183,8 +186,11 @@ export default function SettingsPage() {
             <label className="block text-sm text-gray-500 mb-1">{t("common.language")}</label>
             <select
               value={locale}
-              onChange={(e) => setLocale(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-gray-900 focus:outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100"
+              onChange={(e) => {
+                setLocale(e.target.value);
+                void setUILocale(e.target.value);
+              }}
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-gray-900 focus:outline-none focus:border-primary dark:[color-scheme:dark] dark:border-white/10 dark:bg-white/5 dark:text-gray-100"
             >
               {uiLanguages.map((item) => (
                 <option key={item.code} value={item.code}>
@@ -207,20 +213,30 @@ export default function SettingsPage() {
       <section className="soft-card p-6">
         <h2 className="font-semibold mb-4">{ts("修改密码")}</h2>
         <form onSubmit={changePassword} className="space-y-4">
-          <input
-            type="password"
-            placeholder={ts("原密码")}
-            value={oldPwd}
-            onChange={(e) => setOldPwd(e.target.value)}
-            className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-gray-900 focus:outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100 dark:placeholder:text-gray-500"
-          />
-          <input
-            type="password"
-            placeholder={ts("新密码（至少 6 位）")}
-            value={newPwd}
-            onChange={(e) => setNewPwd(e.target.value)}
-            className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-gray-900 focus:outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100 dark:placeholder:text-gray-500"
-          />
+          <div className="relative">
+            <input
+              type={showOldPwd ? "text" : "password"}
+              placeholder={ts("原密码")}
+              value={oldPwd}
+              onChange={(e) => setOldPwd(e.target.value)}
+              className="w-full px-4 py-2.5 pr-11 rounded-xl border border-gray-200 bg-white text-sm text-gray-900 focus:outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100 dark:placeholder:text-gray-500"
+            />
+            <button type="button" onClick={() => setShowOldPwd((value) => !value)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" aria-label={showOldPwd ? ts("隐藏原密码") : ts("显示原密码")}>
+              {showOldPwd ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+          <div className="relative">
+            <input
+              type={showNewPwd ? "text" : "password"}
+              placeholder={ts("新密码（至少 6 位）")}
+              value={newPwd}
+              onChange={(e) => setNewPwd(e.target.value)}
+              className="w-full px-4 py-2.5 pr-11 rounded-xl border border-gray-200 bg-white text-sm text-gray-900 focus:outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100 dark:placeholder:text-gray-500"
+            />
+            <button type="button" onClick={() => setShowNewPwd((value) => !value)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" aria-label={showNewPwd ? ts("隐藏新密码") : ts("显示新密码")}>
+              {showNewPwd ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
           {pwdErr && <p className="text-danger text-sm">{pwdErr}</p>}
           {pwdMsg && <p className="text-primary text-sm">{pwdMsg}</p>}
           <button
@@ -260,7 +276,7 @@ export default function SettingsPage() {
             <h2 className="font-semibold">{ts("API 密钥")}</h2>
             <p className="mt-1 text-xs text-gray-400">{ts("默认创建一个密钥即可；如需分业务调用，也可以继续新增。")}</p>
           </div>
-          <span className="rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-500 dark:bg-white/10 dark:text-gray-300">
+          <span className="w-auto shrink-0 whitespace-nowrap rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-500 dark:bg-white/10 dark:text-gray-300">
             {td("settings.tokenCount", "{count} tokens", { count: tokens.length })}
           </span>
         </div>

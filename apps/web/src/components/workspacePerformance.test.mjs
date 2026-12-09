@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { clampGenerationCount } from "../lib/clientIssueFixes.ts";
 
 const read = file => readFileSync(new URL(file, import.meta.url), "utf8");
 const workspace = ts.createSourceFile("creative.tsx", read("./workbench/CreativeAgentWorkspace.tsx"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -297,7 +298,7 @@ test("model translated metadata preserves drafts while real schema, runtime and 
     parseAudioRuntime: () => ({}), schemaProperties: schema => schema.properties,
     schemaDefaults: schema => Object.fromEntries(Object.entries(schema.properties).map(([key, prop]) => [key, prop.default ?? prop.enum?.[0]])),
     schemaDefaultsFromFields: schema => Object.fromEntries(Object.entries(schema.properties).map(([key, prop]) => [key, prop.default ?? prop.enum?.[0]])),
-    EMPTY_VIDEO_MEDIA: {}, defaultImageSizeForConfig: () => "1K", normalizeRatio: value => value,
+    EMPTY_VIDEO_MEDIA: {}, clampGenerationCount, defaultImageSizeForConfig: () => "1K", normalizeRatio: value => value,
   };
   for (const [, setter] of call.arguments[0].getText(file).matchAll(/\b(set[A-Z]\w*)\(/g)) context[setter] = value => {
     changes[setter] = typeof value === "function" ? value(changes[setter]) : value;

@@ -161,6 +161,7 @@ export default function UsersPage() {
   const [adjustUser, setAdjustUser] = useState<UserItem | null>(null);
   const [adjustAccount, setAdjustAccount] = useState<"compute" | "cash">("compute");
   const [amount, setAmount] = useState("");
+  const [adjustExpiry, setAdjustExpiry] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const loadVersion = useRef(0);
@@ -214,10 +215,17 @@ export default function UsersPage() {
     if (!adjustUser || !amount) return;
     await adminApi(`/users/${adjustUser.id}/adjust-balance`, {
       method: "POST",
-      body: JSON.stringify({ account: adjustAccount, amount: Number(amount), remark: "管理员调整" }),
+      body: JSON.stringify({
+        account: adjustAccount,
+        amount: Number(amount),
+        remark: "管理员调整",
+        // End of the chosen day in the admin's own timezone, sent as an exact timestamp.
+        ...(adjustAccount === "compute" && Number(amount) > 0 && adjustExpiry ? { expires_at: new Date(`${adjustExpiry}T23:59:59`).toISOString() } : {}),
+      }),
     });
     setAdjustUser(null);
     setAmount("");
+    setAdjustExpiry("");
     load();
   };
 
@@ -325,7 +333,13 @@ export default function UsersPage() {
               <option value="compute">算力余额</option>
               <option value="cash">现金余额</option>
             </select>
-            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="正数增加，负数扣除" className="mb-4 w-full rounded-xl border px-3 py-2 text-sm" />
+            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="正数增加，负数扣除" className="mb-3 w-full rounded-xl border px-3 py-2 text-sm" />
+            {adjustAccount === "compute" && Number(amount) > 0 && (
+              <label className="mb-4 block text-xs text-gray-500">
+                有效期至（可选，留空表示永不过期）
+                <input type="date" value={adjustExpiry} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setAdjustExpiry(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm text-gray-900" />
+              </label>
+            )}
             <div className="flex gap-2">
               <button onClick={handleAdjust} className="flex-1 rounded-xl bg-primary py-2 text-sm font-semibold text-dark">确认</button>
               <button onClick={() => setAdjustUser(null)} className="flex-1 rounded-xl border py-2 text-sm">取消</button>
@@ -430,6 +444,8 @@ function UserDetailModal({ detail, levels, users, editOpen, setEditOpen, onClose
               <DetailMetric label="作品数" value={String(Number(detail.works_count) || 0)} hint="查看用户作品记录" active={detailView === "works"} onClick={() => setDetailView("works")} />
             </div>
 
+            <UserCreditLots userID={detail.id} />
+
             <UserDetailRecords userID={detail.id} view={detailView} />
 
             <Section title={`API Key（${detail.api_tokens?.length || 0}）`}>
@@ -494,6 +510,7 @@ function UserDetailModal({ detail, levels, users, editOpen, setEditOpen, onClose
 }
 
 function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[]; onClose: () => void; onSaved: () => void }) {
+  const codeInputRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState<MemberLevel | null>(null);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -503,6 +520,8 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
   const [rewardTrigger, setRewardTrigger] = useState<"first_recharge" | "every_recharge">("first_recharge");
   const [isDefault, setIsDefault] = useState(false);
   const [enabled, setEnabled] = useState(true);
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const startEdit = (level?: MemberLevel) => {
     setEditing(level || null);
@@ -517,22 +536,52 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
   };
 
   const save = async () => {
-    await adminApi("/member-levels", {
-      method: "POST",
-      body: JSON.stringify({
-        code: code.trim(),
-        name: name.trim(),
-        referral_reward_amount: Number(amount),
-        referral_reward_account: account,
-        referral_reward_type: rewardType,
-        referral_reward_trigger: rewardTrigger,
-        is_default: isDefault,
-        is_enabled: enabled,
-        sort_order: editing?.sort_order || 0,
-      }),
-    });
-    startEdit();
-    onSaved();
+    if (!code.trim() || !name.trim()) {
+      setNotice("请填写等级代码和名称");
+      codeInputRef.current?.focus();
+      return;
+    }
+    const rewardAmount = Number(amount);
+    if (!Number.isFinite(rewardAmount) || rewardAmount < 0) {
+      setNotice("奖励金额不能小于 0");
+      return;
+    }
+    setSaving(true);
+    setNotice("");
+    try {
+      await adminApi("/member-levels", {
+        method: "POST",
+        body: JSON.stringify({
+          code: code.trim(),
+          name: name.trim(),
+          referral_reward_amount: rewardAmount,
+          referral_reward_account: account,
+          referral_reward_type: rewardType,
+          referral_reward_trigger: rewardTrigger,
+          is_default: isDefault,
+          is_enabled: enabled,
+          sort_order: editing?.sort_order || 0,
+        }),
+      });
+      const created = !editing;
+      startEdit();
+      setNotice(created ? "已新增等级" : "已保存");
+      onSaved();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const beginCreate = () => {
+    if (editing) {
+      startEdit();
+      setNotice("正在新增等级，填写后点新增");
+      window.setTimeout(() => codeInputRef.current?.focus(), 0);
+      return;
+    }
+    void save();
   };
 
   useEffect(() => {
@@ -543,11 +592,12 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <div className="max-h-[86vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-5 flex items-center justify-between">
-          <h3 className="font-semibold">会员等级管理</h3>
-          <button onClick={onClose} className="text-sm text-gray-400 hover:text-gray-600">关闭</button>
+          <h3 className="font-semibold">{editing ? `编辑 ${editing.name}` : "新增等级"}</h3>
+          <button type="button" onClick={onClose} className="text-sm text-gray-400 hover:text-gray-600">关闭</button>
         </div>
+        {notice ? <p className="mb-3 text-sm text-secondary">{notice}</p> : null}
         <div className="mb-5 grid gap-3 md:grid-cols-6">
-          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="等级代码 normal/gold" disabled={!!editing} className="rounded-xl border px-3 py-2 text-sm md:col-span-2 disabled:bg-gray-50" />
+          <input ref={codeInputRef} value={code} onChange={(e) => setCode(e.target.value)} placeholder="等级代码 normal/gold" disabled={!!editing} className="rounded-xl border px-3 py-2 text-sm md:col-span-2 disabled:bg-gray-50" />
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="等级名称" className="rounded-xl border px-3 py-2 text-sm md:col-span-2" />
           <select value={rewardType} onChange={(e) => setRewardType(e.target.value as typeof rewardType)} className="rounded-xl border px-3 py-2 text-sm">
             <option value="fixed">固定金额</option>
@@ -567,8 +617,8 @@ function MemberLevelModal({ levels, onClose, onSaved }: { levels: MemberLevel[];
           </select>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} /> 默认等级</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> 启用</label>
-          <button onClick={save} className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-dark md:col-span-2">保存等级</button>
-          <button onClick={() => startEdit()} className="rounded-xl border px-4 py-2 text-sm md:col-span-2">新增</button>
+          <button type="button" onClick={save} disabled={saving} className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-dark disabled:opacity-60 md:col-span-2">{saving ? "保存中..." : editing ? "保存修改" : "保存等级"}</button>
+          <button type="button" onClick={beginCreate} disabled={saving} className="rounded-xl border px-4 py-2 text-sm disabled:opacity-60 md:col-span-2">新增</button>
         </div>
         <div className="overflow-hidden rounded-xl border">
           <table className="w-full text-sm">
@@ -689,6 +739,87 @@ function UserDetailRecords({ userID, view }: { userID: number; view: UserDetailV
         )}
       </div>
       {total > detailPageSize ? <AdminPagination page={page} total={total} pageSize={detailPageSize} onPageChange={setPage} /> : null}
+    </Section>
+  );
+}
+
+interface CreditLotItem {
+  id: number;
+  source: string;
+  amount: number;
+  remaining: number;
+  frozen: number;
+  expires_at: string | null;
+  status: string;
+  created_at: string;
+  closed_at: string | null;
+}
+
+const CREDIT_SOURCE_LABELS: Record<string, string> = {
+  subscription: "订阅",
+  package: "充值包",
+  signup_bonus: "注册赠送",
+  card: "卡密",
+  checkin: "签到",
+  referral: "推荐奖励",
+  admin: "后台赠送",
+  balance: "通用余额",
+};
+
+const CREDIT_STATUS_LABELS: Record<string, string> = { active: "有效", expired: "已过期", voided: "已作废" };
+
+function UserCreditLots({ userID }: { userID: number }) {
+  const [items, setItems] = useState<CreditLotItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    adminApi<{ items: CreditLotItem[] }>(`/users/${userID}/credit-lots`)
+      .then((result) => { if (current) setItems(result.items || []); })
+      .catch(() => { if (current) setItems([]); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [userID]);
+
+  return (
+    <Section title={`算力批次（共 ${items.length} 个）`}>
+      <div className="overflow-hidden rounded-xl border">
+        {loading ? (
+          <div className="px-4 py-8 text-center text-xs text-gray-400">批次加载中...</div>
+        ) : items.length === 0 ? (
+          <div className="px-4 py-8 text-center text-xs text-gray-400">暂无批次</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead className="bg-gray-50 text-xs text-gray-500">
+                <tr>
+                  <th className="px-3 py-2 text-left">来源</th>
+                  <th className="px-3 py-2 text-right">入账</th>
+                  <th className="px-3 py-2 text-right">剩余</th>
+                  <th className="px-3 py-2 text-right">锁定</th>
+                  <th className="px-3 py-2 text-left">到期时间</th>
+                  <th className="px-3 py-2 text-left">状态</th>
+                  <th className="px-3 py-2 text-left">入账时间</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {items.map((lot) => (
+                  <tr key={lot.id}>
+                    <td className="px-3 py-2">{CREDIT_SOURCE_LABELS[lot.source] || lot.source}</td>
+                    <td className="px-3 py-2 text-right">{fixedNumber(lot.amount)}</td>
+                    <td className={`px-3 py-2 text-right ${lot.remaining < 0 ? "text-red-600" : ""}`}>{fixedNumber(lot.remaining)}</td>
+                    <td className="px-3 py-2 text-right">{fixedNumber(lot.frozen)}</td>
+                    <td className="px-3 py-2">{lot.expires_at ? formatAdminTime(lot.expires_at) : "永不过期"}</td>
+                    <td className="px-3 py-2">{CREDIT_STATUS_LABELS[lot.status] || lot.status}</td>
+                    <td className="px-3 py-2">{formatAdminTime(lot.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </Section>
   );
 }

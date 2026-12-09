@@ -4,6 +4,7 @@ import { readEventStream } from "@/lib/eventStream";
 import { pollAsync } from "@/lib/pollAsync";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -11,6 +12,7 @@ import { createPortal } from "react-dom";
 import { clsx } from "clsx";
 import {
   ArrowUp,
+  Square,
   Bell,
   ChevronDown,
   Check,
@@ -20,13 +22,21 @@ import {
   Menu,
   Plus,
   Settings2,
+  Trash2,
   X,
 } from "lucide-react";
-import { api, apiCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
+import { api, apiCached, apiForLocaleCached, API_URL, hasUserSession, legacyAuthHeaders, uploadAsset } from "@/lib/api";
+import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, activeTaskStorageKey, mediaSubmitClearsInput, notificationWorkPath, openedHistoryPrompt, shouldConfirmNewTask, terminalTaskProgress, withSecondsSettlementNote } from "@/lib/retestDecisions";
+import { chatAttachmentAccept, clampGenerationCount, imageCountLimit, isImageAttachment, modelAcceptsImages, webSearchLabel } from "@/lib/clientIssueFixes";
 import type { Model } from "@starai/shared-types";
+import { groupSeedanceModels, isSeedanceFamilyModel } from "./seedanceFamily";
+import { SeedanceVariantMenu } from "./SeedanceVariantMenu";
 import {
   buildAudioTaskParams,
   buildVideoTaskParams,
+  collapseReferenceModeOptions,
+  inferSubmittedReferenceMode,
+  isReferenceMaterialMode,
   selectVideoTaskMedia,
   supportsVideoPromptReferences,
   videoPromptReferences,
@@ -39,6 +49,8 @@ import {
   parseAudioRuntime,
   parseVideoRuntime,
   schemaDefaultsFromFields,
+  acceptsVideoReferenceImages,
+  videoSelectionError,
   type VideoMediaState,
 } from "@starai/shared-types";
 import { useNotificationPolling } from "@/hooks/useNotificationPolling";
@@ -46,7 +58,7 @@ import { useNotificationStore } from "@/store/notifications";
 import { WorkbenchUserMenu } from "@/components/WorkbenchUserMenu";
 import { UILanguageSelector } from "@/components/UILanguageSelector";
 import { useI18n } from "@/i18n/I18nProvider";
-import { notificationTitle } from "@/lib/notificationText";
+import { notificationContent, notificationTitle } from "@/lib/notificationText";
 import { CATEGORY_TAG, MODEL_ICONS } from "./categoryMeta";
 import { SchemaForm, schemaDefaults, schemaProperties } from "./SchemaForm";
 import { BottomBar, ChatTopTools, type BottomBarState } from "./BottomBar";
@@ -64,6 +76,8 @@ interface Message {
   role: "user" | "assistant";
   content: string;
   reasoning_content?: string;
+  attachments?: { name: string; url?: string }[];
+  multiRound?: MultiCollabSnapshot;
 }
 
 type MultiModelResult = {
@@ -113,6 +127,38 @@ function parseMultiCollabSnapshot(content: string): MultiCollabSnapshot | null {
     /* legacy plain-text assistant message */
   }
   return null;
+}
+
+function isImageFile(file: { name: string }) {
+  return isImageAttachment(file.name);
+}
+
+function MessageAttachments({ files }: { files?: { name: string; url?: string }[] }) {
+  if (!files?.length) return null;
+  return (
+    <div className="mb-2 flex flex-wrap gap-1">
+      {files.map((file) => (
+        <span key={`${file.name}-${file.url || ""}`} className="inline-flex max-w-full items-center gap-1 rounded-full bg-black/10 px-2 py-0.5 text-[11px]">
+          {isImageFile(file) && file.url ? <img src={file.url} alt="" className="h-8 w-8 rounded object-cover" /> : null}
+          <span className="truncate">{file.name}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function PastMultiRound({ snapshot }: { snapshot: MultiCollabSnapshot }) {
+  return (
+    <div className="mb-4 rounded-2xl border border-gray-100 bg-gray-50 px-4 py-3 text-sm dark:border-white/10 dark:bg-white/5">
+      {snapshot.results.map((result) => (
+        <div key={result.model_code} className="mb-2">
+          <div className="text-xs font-semibold text-gray-500">{result.display_name || result.model_code}</div>
+          <div className="whitespace-pre-wrap text-gray-800 dark:text-gray-100">{result.error?.message || result.content}</div>
+        </div>
+      ))}
+      {snapshot.summary ? <div className="mt-2 border-t border-gray-200 pt-2 text-gray-700 dark:border-white/10 dark:text-gray-200">总结：{snapshot.summary}</div> : null}
+    </div>
+  );
 }
 
 type RefImage = { url: string; name: string; public_id?: string };
@@ -786,10 +832,12 @@ function InputToolbarMeta({
 }
 
 export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpenNav, onRecharge }: Props) {
-  const { t, td, ts } = useI18n();
+  const { t, td, ts, locale } = useI18n();
+  const router = useRouter();
   const [prompt, setPrompt] = useState(initialPrompt || "");
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const chatAbortRef = useRef<AbortController | null>(null);
   const [chatError, setChatError] = useState("");
   const [mmMode, setMmMode] = useState(false);
   const [mmActiveTab, setMmActiveTab] = useState<"answer" | "summary">("answer");
@@ -800,10 +848,12 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const [estimateError, setEstimateError] = useState("");
   const [taskStatus, setTaskStatus] = useState("");
   const [taskError, setTaskError] = useState("");
+  const [composerError, setComposerError] = useState("");
   const [taskOutput, setTaskOutput] = useState<string | null>(null);
   const [taskImages, setTaskImages] = useState<string[]>([]);
   const [taskVideos, setTaskVideos] = useState<VideoResult[]>([]);
   const [taskProgress, setTaskProgress] = useState(0);
+  const [mediaNotice, setMediaNotice] = useState("");
   const [params, setParams] = useState<Record<string, unknown>>(() => ({
     ...(model.category === "video" || model.category === "audio"
       ? { ...schemaDefaultsFromFields(model.input_schema), ...(model.default_params || {}) }
@@ -827,9 +877,13 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const [conversationId, setConversationId] = useState<string>("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [historyError, setHistoryError] = useState("");
+  const [deletingHistoryId, setDeletingHistoryId] = useState("");
+  const [seedanceFamily, setSeedanceFamily] = useState<Model[]>([]);
+  const [seedanceMenuOpen, setSeedanceMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifItems, setNotifItems] = useState<
-    { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string }[]
+    { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string; work_public_id?: string }[]
   >([]);
   const unread = useNotificationStore((s) => s.unread);
   const setUnread = useNotificationStore((s) => s.setUnread);
@@ -861,10 +915,85 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const bottomRef = useRef<HTMLDivElement>(null);
   const mediaPollRef = useRef<(() => void) | null>(null);
   const mediaRequestRef = useRef(0);
+  const openedTaskNoRef = useRef("");
   useEffect(() => () => {
     mediaRequestRef.current += 1;
     mediaPollRef.current?.();
   }, [model.code]);
+  useEffect(() => {
+    if (!mediaNotice) return;
+    const timer = window.setTimeout(() => setMediaNotice(""), 3200);
+    return () => window.clearTimeout(timer);
+  }, [mediaNotice]);
+  useEffect(() => {
+    const raw = window.sessionStorage.getItem(activeTaskStorageKey(model.code));
+    if (!raw) return;
+    let taskNo = "";
+    try {
+      taskNo = String((JSON.parse(raw) as { task_no?: string }).task_no || "");
+    } catch {
+      return;
+    }
+    if (!taskNo) return;
+    let cancelled = false;
+    const requestVersion = ++mediaRequestRef.current;
+    void (async () => {
+      try {
+        const task = await api<{ status: string; output?: Record<string, unknown>; error_message?: string }>(`/api/tasks/${taskNo}`);
+        if (cancelled || requestVersion !== mediaRequestRef.current) return;
+        let progress = fallbackProgress(task.status);
+        if (!isSucceededStatus(task.status) && !isFailedStatus(task.status)) {
+          try {
+            const events = await api<unknown[]>(`/api/tasks/${taskNo}/events`);
+            const reported = latestProgressFromEvents(events);
+            if (reported >= 0) progress = reported;
+          } catch {
+            /* keep the last known fallback */
+          }
+        }
+        const media = extractTaskOutput(task.output || {});
+        setTaskStatus(task.status);
+        setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || "" : "");
+        setTaskOutput(media.videoURLs[0]?.url || media.audioURL || media.imageURLs[0] || null);
+        setTaskImages(media.imageURLs);
+        setTaskVideos(media.videoURLs);
+        setTaskProgress(terminalTaskProgress(task.status, progress));
+        if (isSucceededStatus(task.status) || isFailedStatus(task.status)) return;
+        mediaPollRef.current = pollAsync(async (signal) => {
+          const nextTask = await api<{ status: string; output?: Record<string, unknown>; error_message?: string }>(`/api/tasks/${taskNo}`, { signal });
+          if (signal.aborted || cancelled) return;
+          setTaskStatus(nextTask.status);
+          setTaskError(isFailedStatus(nextTask.status) ? nextTask.error_message?.trim() || t("workspace.generationFailed") : "");
+          if (nextTask.status === "succeeded") {
+            const nextMedia = extractTaskOutput(nextTask.output || {});
+            setTaskOutput(nextMedia.videoURLs[0]?.url || nextMedia.audioURL || nextMedia.imageURLs[0] || null);
+            setTaskImages(nextMedia.imageURLs);
+            setTaskVideos(nextMedia.videoURLs);
+            setTaskProgress(100);
+            mediaPollRef.current?.();
+            return;
+          }
+          if (isFailedStatus(nextTask.status)) {
+            mediaPollRef.current?.();
+            return;
+          }
+          try {
+            const events = await api<unknown[]>(`/api/tasks/${taskNo}/events`, { signal });
+            if (signal.aborted) return;
+            const reported = latestProgressFromEvents(events);
+            if (reported >= 0) setTaskProgress((current) => Math.max(current, reported));
+          } catch {
+            if (!signal.aborted) setTaskProgress((current) => fallbackProgress(nextTask.status, current));
+          }
+        }, 2000);
+      } catch {
+        /* the saved task is no longer available */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [model.code, t]);
   // IMPORTANT:
   // Your project uses a "pseudo model" for multi-collab chat (seeded as code=multi_collab_chat),
   // and historically it was still under category="chat". So multi-collab mode must be detected by code too,
@@ -911,7 +1040,15 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const modelDescription = td(`model.${model.code}.description`, model.description || t("workspace.defaultModelDesc"));
   const modelCategoryLabel = td(`modelCategory.${model.category}`, t(tag.labelKey), { category: model.category });
   const caps = (model.runtime_rule as any)?.capabilities || {};
+  const acceptsImages = modelAcceptsImages(caps);
   const capWebSearch = !!caps.web_search;
+  useEffect(() => {
+    if (!isChatSingle || acceptsImages) return;
+    setBottom((prev) => {
+      const files = prev.files.filter((file) => !isImageAttachment(file.name));
+      return files.length === prev.files.length ? prev : { ...prev, files };
+    });
+  }, [isChatSingle, acceptsImages]);
   const capDeepThink = !!caps.deep_think;
   const reasoningConfig = ((model.runtime_rule as any)?.reasoning || {}) as Record<string, unknown>;
   const rawMaxRefImages = (model.runtime_rule as any)?.image?.max_reference_images ?? (model.default_params as any)?.max_reference_images;
@@ -929,7 +1066,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const imageCountOptions = Array.isArray(imageRuntime.count_options)
     ? imageRuntime.count_options.map(Number).filter((value) => Number.isFinite(value) && value > 0)
     : undefined;
-  const imageCountMax = Math.max(1, Number(imageRuntime.count_max || 50));
+  const imageCountMax = imageCountLimit(model.code, Math.max(1, Number(imageRuntime.count_max || 50)));
   const configuredImageSizeTiers = Array.isArray(imageRuntime.supported_size_tiers) ? imageRuntime.supported_size_tiers : imageRuntime.supported_sizes;
   const imageSizeTiers = Array.isArray(configuredImageSizeTiers)
     ? configuredImageSizeTiers.filter((value): value is ImageSizeTier => ["1K", "2K", "4K"].includes(String(value)))
@@ -980,7 +1117,17 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     : videoConfig.upload_profile === "aliyun_happyhorse_reference" || videoConfig.upload_profile === "aliyun_happyhorse_edit"
       ? "reference"
       : "text";
-  const videoMaterialMode = String(isAliyunHappyHorse ? fixedHappyHorseMode : params[videoConfig.mode_param || "generation_mode"] || "text");
+  const materialModeKey = videoConfig.mode_param || "generation_mode";
+  const materialModeEnum = schemaProperties(workbenchInputSchema)[materialModeKey]?.enum || [];
+  const collapsedReferenceModes = collapseReferenceModeOptions(videoConfig.upload_profile, materialModeEnum);
+  const rawMaterialMode = String(isAliyunHappyHorse ? fixedHappyHorseMode : params[materialModeKey] || "text");
+  const videoMaterialMode = !isAliyunHappyHorse && collapsedReferenceModes && isReferenceMaterialMode(rawMaterialMode)
+    ? collapsedReferenceModes.displayMode
+    : rawMaterialMode;
+  const materialParams = useMemo(
+    () => String(params[materialModeKey] || "") === videoMaterialMode ? params : { ...params, [materialModeKey]: videoMaterialMode },
+    [params, materialModeKey, videoMaterialMode]
+  );
   const videoReferenceBudget = videoReferenceCapacity(videoConfig, videoMedia, videoMaterialMode);
   const veoFirstFrameAssets = useMemo(
     () => (videoMedia.first_frame ? [videoMedia.first_frame] : []),
@@ -991,19 +1138,27 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     [videoMedia.last_frame]
   );
   const videoTaskMedia = useMemo(
-    () => selectVideoTaskMedia(params, isVeoFramePair ? { ...videoMedia, reference_images: [] } : videoMedia, model.runtime_rule),
-    [params, model.runtime_rule, isVeoFramePair, videoMedia]
+    () => selectVideoTaskMedia(materialParams, isVeoFramePair ? { ...videoMedia, reference_images: [] } : videoMedia, model.runtime_rule),
+    [materialParams, model.runtime_rule, isVeoFramePair, videoMedia]
   );
-  const videoRequestParams = useMemo(
-    () => normalizeSizeBasedVideoParams(params, model.runtime_rule),
-    [params, model.runtime_rule]
-  );
+  const videoRequestParams = useMemo(() => {
+    const normalized = { ...normalizeSizeBasedVideoParams(materialParams, model.runtime_rule) };
+    if (collapsedReferenceModes && isReferenceMaterialMode(String(normalized[materialModeKey] || ""))) {
+      normalized[materialModeKey] = inferSubmittedReferenceMode(
+        videoMedia.reference_images.length,
+        videoMedia.reference_videos.length,
+        videoMedia.reference_audios.length,
+        materialModeEnum,
+      );
+    }
+    return normalized;
+  }, [materialParams, model.runtime_rule, collapsedReferenceModes, materialModeKey, videoMedia, materialModeEnum]);
   const videoMentionsEnabled = isVideo && supportsVideoPromptReferences(model);
   const promptReferences = useMemo(() => videoMentionsEnabled ? videoPromptReferences(params, videoTaskMedia, model.runtime_rule) : [], [videoMentionsEnabled, params, videoTaskMedia, model.runtime_rule]);
-  const maxVideoAssetRefs =
-    videoConfig.upload_profile === "frame_pair"
-      ? videoConfig.reference_images?.max ?? 4
-      : videoConfig.max_reference_images ?? 1;
+  const referenceImageMode = isEnhancedVideoMaterial ? videoMaterialMode : undefined;
+  const maxVideoAssetRefs = acceptsVideoReferenceImages(videoConfig, referenceImageMode)
+    ? videoReferenceCapacity(videoConfig, videoMedia, referenceImageMode).reference_images
+    : 0;
   const promptPlaceholder = isChat
     ? t("workspace.placeholder.chat")
     : isVideo
@@ -1016,6 +1171,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     : model.price_rule?.billing_type === "per_image" ? ts("按张计费")
     : model.price_rule?.billing_type === "dynamic" ? ts("动态计费")
     : ts("按次计费");
+  const perRunEstimate = estimatedCost != null ? t("workspace.estimatePerRun", { value: estimatedCost.toFixed(2) }) : "";
+  const videoCostHint = perRunEstimate
+    ? withSecondsSettlementNote(model.price_rule?.billing_type, perRunEstimate, t("workspace.settleByOutputSeconds"))
+    : null;
   const referenceAssetIds = useMemo(
     () =>
       [
@@ -1069,7 +1228,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     setAudioSecondaryPrompt(String(defaults[secondaryKey] ?? ""));
     setAudioRef(null);
     if (isImage) {
-      setImageCount(Math.min(imageCountMax, Math.max(1, Number(defaults.count ?? defaults.n ?? 1) || 1)));
+      setImageCount(clampGenerationCount(Number(defaults.count ?? defaults.n ?? 1) || 1, imageCountMax).count);
       setImageSize(defaultImageSizeForConfig(model.runtime_rule, defaults));
       const defaultRatio = String(defaults.aspect_ratio || "1:1");
       setImageRatio(defaultRatio === "auto" && imageAllowsAutoRatio ? "auto" : normalizeRatio(defaultRatio));
@@ -1265,6 +1424,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       if (!target) return;
       if (!target.closest("[data-starai-history]")) setHistoryOpen(false);
       if (!target.closest("[data-starai-notif]")) setNotifOpen(false);
+      if (!target.closest("[data-seedance-switcher]")) setSeedanceMenuOpen(false);
     };
     document.addEventListener("pointerdown", onDocClick, true);
     return () => document.removeEventListener("pointerdown", onDocClick, true);
@@ -1285,7 +1445,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     setNotifNeedLogin(false);
     setNotifLoading(true);
     api<{
-      items: { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string }[];
+      items: { id: number; title: string; content: string; type?: string; is_read: boolean; created_at: string; work_public_id?: string }[];
       unread: number;
     }>("/api/notifications")
       .then((r) => {
@@ -1296,6 +1456,14 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         setNotifItems([]);
       })
       .finally(() => setNotifLoading(false));
+  };
+
+  const openNotification = (id: number) => {
+    const item = notifItems.find((n) => n.id === id);
+    if (!item) return;
+    if (!item.is_read) void markNotifRead(id);
+    const path = notificationWorkPath(item.work_public_id);
+    if (path) router.push(path);
   };
 
   const markNotifRead = async (id: number) => {
@@ -1317,6 +1485,78 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       clearUnread();
     } catch {
       /* ignore */
+    }
+  };
+
+  useEffect(() => {
+    if (!isSeedanceFamilyModel(model)) {
+      setSeedanceFamily([]);
+      return;
+    }
+    let active = true;
+    apiForLocaleCached<Model[]>("/api/models?category=video", locale)
+      .then((items) => {
+        if (!active) return;
+        const grouped = groupSeedanceModels(Array.isArray(items) ? items : []).find((entry) => entry.kind === "seedance");
+        setSeedanceFamily(grouped?.kind === "seedance" ? grouped.models : []);
+      })
+      .catch(() => {
+        if (active) setSeedanceFamily([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [locale, model]);
+
+  const openSeedanceModel = (code: string) => {
+    setSeedanceMenuOpen(false);
+    if (code === model.code) return;
+    router.push(`/app/models/${encodeURIComponent(code)}`);
+  };
+
+  const deleteHistoryItem = async (item: HistoryItem) => {
+    if (!window.confirm(t("common.confirmDeleteHistory"))) return;
+    setHistoryError("");
+    setDeletingHistoryId(item.id);
+    try {
+      if (item.kind === "chat") {
+        await api(`/api/chat/conversations/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        setHistoryItems((items) => items.filter((entry) => entry.id !== item.id));
+        if (conversationId === item.id) {
+          setMessages([]);
+          setConversationId("");
+          setMmMode(false);
+          setMmResults([]);
+          setMmSummary("");
+        }
+        return;
+      }
+      await api(`/api/tasks/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      setHistoryItems((items) => items.filter((entry) => entry.id !== item.id));
+      let savedTaskNo = "";
+      try {
+        const raw = window.sessionStorage.getItem(activeTaskStorageKey(model.code));
+        savedTaskNo = raw ? String((JSON.parse(raw) as { task_no?: string }).task_no || "") : "";
+      } catch {
+        savedTaskNo = "";
+      }
+      if (openedTaskNoRef.current === item.id || savedTaskNo === item.id) {
+        openedTaskNoRef.current = "";
+        mediaRequestRef.current += 1;
+        mediaPollRef.current?.();
+        window.sessionStorage.removeItem(activeTaskStorageKey(model.code));
+        setPrompt("");
+        setTaskStatus("");
+        setTaskError("");
+        setTaskOutput(null);
+        setTaskImages([]);
+        setTaskVideos([]);
+        setTaskProgress(0);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : t("common.deleteFailed"));
+    } finally {
+      setDeletingHistoryId("");
     }
   };
 
@@ -1375,18 +1615,21 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
           continue;
         }
         if (m.role !== "assistant") continue;
-        if (isMultiCollab) {
-          const snap = parseMultiCollabSnapshot(m.content);
-          if (snap) {
-            restoredSummary = snap.summary;
-            restoredResults = snap.results;
-          } else if (m.content.trim()) {
-            // Legacy history: assistant content is plain summary text.
-            restoredSummary = m.content;
-          }
+        if (!isMultiCollab) {
+          displayMessages.push({ role: "assistant", content: m.content, reasoning_content: m.reasoning_content });
           continue;
         }
-        displayMessages.push({ role: "assistant", content: m.content, reasoning_content: m.reasoning_content });
+        const snap = parseMultiCollabSnapshot(m.content) || (m.content.trim() ? { type: "multi_collab" as const, summary: m.content, results: [] } : null);
+        if (snap) displayMessages.push({ role: "assistant", content: snap.summary, multiRound: snap });
+      }
+      if (isMultiCollab) {
+        const latestIndex = displayMessages.findLastIndex((item) => item.multiRound);
+        const latestSnapshot = latestIndex >= 0 ? displayMessages[latestIndex].multiRound : undefined;
+        if (latestSnapshot) {
+          restoredSummary = latestSnapshot.summary;
+          restoredResults = latestSnapshot.results;
+          displayMessages.splice(latestIndex, 1);
+        }
       }
 
       setMessages(displayMessages);
@@ -1401,6 +1644,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         setMmSummary("");
       }
       setConversationId(conv.public_id);
+      openedTaskNoRef.current = "";
       setTaskStatus("");
       setTaskError("");
       setTaskOutput(null);
@@ -1424,19 +1668,14 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       const media = extractTaskOutput(task.output || {});
       setMessages([]);
       setConversationId("");
-      setPrompt(
-        typeof task.input?.user_prompt === "string" && task.input.user_prompt.trim()
-          ? task.input.user_prompt
-          : typeof task.input?.prompt === "string"
-            ? task.input.prompt
-            : ""
-      );
+      setPrompt(openedHistoryPrompt());
       setTaskStatus(task.status);
       setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || "" : "");
       setTaskOutput(media.videoURLs[0]?.url || media.audioURL || media.imageURLs[0] || null);
       setTaskImages(media.imageURLs);
       setTaskVideos(media.videoURLs);
       setTaskProgress(isSucceededStatus(task.status) ? 100 : fallbackProgress(task.status));
+      openedTaskNoRef.current = taskNo;
       setHistoryOpen(false);
     } catch {
       /* ignore */
@@ -1471,15 +1710,37 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   const handleChat = async () => {
     if (!prompt.trim() || streaming) return;
-    const userMsg: Message = { role: "user", content: prompt };
-    setMessages((prev) => [...prev, userMsg]);
+    const outgoingFiles = isChatSingle && !acceptsImages ? bottom.files.filter((file) => !isImageAttachment(file.name)) : bottom.files;
+    const userMsg: Message = {
+      role: "user",
+      content: prompt,
+      attachments: outgoingFiles.map((file) => ({ name: file.name, url: file.url })),
+    };
+    const previousRound: Message | null = isMultiCollab && (mmSummary || mmResults.some((item) => item.content || item.error))
+      ? {
+          role: "assistant",
+          content: mmSummary || mmResults.map((item) => item.content || item.error?.message || "").filter(Boolean).join("\n"),
+          multiRound: { type: "multi_collab", summary: mmSummary, results: mmResults },
+        }
+      : null;
+    const history = previousRound ? [...messages, previousRound, userMsg] : [...messages, userMsg];
+    setMessages(history);
     setChatError("");
     setPrompt("");
     setStreaming(true);
-    setMmMode(false);
-    setMmResults([]);
-    setMmSummary("");
-    const newMessages = [...messages, userMsg];
+    if (isMultiCollab) {
+      setMmMode(true);
+      setMmActiveTab("answer");
+      setMmSummary("");
+      setMmResults(activeAnswerCodes.map((code) => ({ model_code: code, display_name: code, content: "" })));
+    } else {
+      setMmMode(false);
+      setMmResults([]);
+      setMmSummary("");
+    }
+    const newMessages = history;
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
     let assistantContent = "";
     let assistantReasoning = "";
     let receivedReply = false;
@@ -1493,6 +1754,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
           ...legacyAuthHeaders(),
         },
         credentials: "include",
+        signal: controller.signal,
         body: JSON.stringify({
           model_code: model.code,
           conversation_id: conversationId,
@@ -1507,17 +1769,17 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     },
                   ]
                 : []),
-              ...(bottom.files?.length
+              ...(outgoingFiles.length
                 ? [
                     {
                       role: "system",
-                      content: `Uploaded attachment asset public_ids: ${bottom.files
+                      content: `Uploaded attachment asset public_ids: ${outgoingFiles
                         .map((f) => f.public_id)
                         .join(", ")}. Use these attachments as context when answering.`,
                     },
                   ]
                 : []),
-              ...newMessages.map((m) => ({ role: m.role, content: m.content })),
+              ...newMessages.filter((m) => m.role !== "assistant" || !m.content.startsWith("[")).map((m) => ({ role: m.role, content: m.content })),
             ],
           params: {
             ...params,
@@ -1538,7 +1800,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               ? { reasoning_budget: reasoningConfig.default_budget }
               : {}),
             asset_ids: bottom.asset_ids,
-            file_asset_ids: bottom.files.map((f) => f.public_id),
+            file_asset_ids: outgoingFiles.map((f) => f.public_id),
           },
           stream: true,
         }),
@@ -1553,6 +1815,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         }
         throw new Error(json.error?.message || json.message || ts(UI_TEXT.requestFailed));
       }
+      setBottom((prev) => ({ ...prev, files: [], asset_ids: [] }));
 
       const body = res.body;
       setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
@@ -1695,6 +1958,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         throw new Error(ts("模型没有返回内容，请检查模型配置或上游服务。"));
       }
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       const msg = err instanceof Error ? err.message : ts("对话失败");
       setChatError(msg);
       setMessages((prev) => {
@@ -1708,6 +1972,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         return updated;
       });
     } finally {
+      chatAbortRef.current = null;
       setStreaming(false);
     }
   };
@@ -1715,19 +1980,26 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const handleUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     if (refImages.length >= maxRefImages) {
-      alert(t("workspace.maxReferenceImages", { max: maxRefImages }));
+      setComposerError(t("workspace.maxReferenceImages", { max: maxRefImages }));
       return;
     }
+    setComposerError("");
     setUploading(true);
     try {
       const next: RefImage[] = [];
+      let failure = "";
       for (const f of Array.from(files).slice(0, maxRefImages - refImages.length)) {
-        const asset = await uploadAsset(f, { name: f.name, kind: "image", asset_type: "prop" });
-        next.push({ url: asset.url, name: asset.name || f.name, public_id: asset.public_id });
+        try {
+          const asset = await uploadAsset(f, { name: f.name, kind: "image", asset_type: "prop" });
+          next.push({ url: asset.url, name: asset.name || f.name, public_id: asset.public_id });
+        } catch (err) {
+          failure = err instanceof Error ? err.message : t("asset.uploadFailed");
+        }
       }
       setRefImages((prev) => [...prev, ...next].slice(0, maxRefImages));
+      if (failure) setComposerError(failure);
     } catch (err) {
-      alert(err instanceof Error ? err.message : t("asset.uploadFailed"));
+      setComposerError(err instanceof Error ? err.message : t("asset.uploadFailed"));
     } finally {
       setUploading(false);
     }
@@ -1735,50 +2007,53 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   const handleMediaTask = async () => {
     const invalidMentions = videoMentionsEnabled ? invalidVideoReferences(prompt, promptReferences) : [];
+    const reject = (message: string) => {
+      setComposerError(message);
+    };
     if (invalidMentions.length) {
-      alert(t("video.mentionInvalid", { references: invalidMentions.join("、") }));
+      reject(t("video.mentionInvalid", { references: invalidMentions.join("、") }));
       return;
     }
     if (isVideo && videoConfig.prompt_required !== false && !prompt.trim()) {
-      alert(t("workspace.enterPrompt"));
+      reject(t("workspace.enterPrompt"));
       return;
     }
     if (isAudio && audioConfig.prompt_required !== false && !prompt.trim()) {
-      alert(t("workspace.enterText"));
+      reject(t("workspace.enterText"));
       return;
     }
     if (isAudio && Array.isArray(workbenchInputSchema.required)) {
       const properties = schemaProperties(workbenchInputSchema);
       const missing = workbenchInputSchema.required.find((key) => typeof key === "string" && properties[key] && (params[key] == null || typeof params[key] === "string" && !params[key].trim()));
       if (typeof missing === "string") {
-        alert(`${t("workspace.enterText")} (${ts(properties[missing].title || missing)})`);
+        reject(`${t("workspace.enterText")} (${ts(properties[missing].title || missing)})`);
         return;
       }
     }
     if (!isVideo && !isAudio && !prompt.trim()) return;
     if (isImage && refImages.length < Number(imageRuntime.min_reference_images || 0)) {
-      alert(t("canvas.node.referenceVisualRequired"));
+      reject(t("canvas.node.referenceVisualRequired"));
       return;
     }
     if (isVideo && videoConfig.upload_profile === "first_frame" && Array.isArray(workbenchInputSchema.required) && workbenchInputSchema.required.includes("first_frame") && !videoMedia.first_frame?.url) {
-      alert(t("canvas.node.firstFrameRequired"));
+      reject(t("canvas.node.firstFrameRequired"));
       return;
     }
     if (isVideo && videoConfig.upload_profile !== "first_frame" && videoMedia.reference_images.length < (videoConfig.min_reference_images || 0)) {
-      alert(t("canvas.node.referenceVisualRequired"));
+      reject(t("canvas.node.referenceVisualRequired"));
       return;
     }
     if (isMiniMaxH3 || isGatewayVideo || isAliyunMultimodal || isAliyunHappyHorse) {
       if (videoMaterialMode === "first_frame" && !videoMedia.first_frame?.url) {
-        alert(t("canvas.node.firstFrameRequired"));
+        reject(t("canvas.node.firstFrameRequired"));
         return;
       }
       if (videoMaterialMode === "last_frame" && !videoMedia.last_frame?.url) {
-        alert(t("canvas.node.lastFrameRequired"));
+        reject(t("canvas.node.lastFrameRequired"));
         return;
       }
       if (videoMaterialMode === "first_last" && (!videoMedia.first_frame?.url || !videoMedia.last_frame?.url)) {
-        alert(t("canvas.node.firstLastFramesRequired"));
+        reject(t("canvas.node.firstLastFramesRequired"));
         return;
       }
       if (
@@ -1787,20 +2062,20 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         videoMedia.reference_videos.length === 0 &&
         videoMedia.reference_audios.length === 0
       ) {
-        alert(t("canvas.node.referenceVisualRequired"));
+        reject(t("canvas.node.referenceVisualRequired"));
         return;
       }
     }
     if (isVideo && videoReferenceBudget.limit !== undefined && videoReferenceBudget.total > videoReferenceBudget.limit) {
-      alert(t("video.materialLimit", { limit: videoReferenceBudget.limit }));
+      reject(t("video.materialLimit", { limit: videoReferenceBudget.limit }));
       return;
     }
     if (videoConfig.upload_profile === "aliyun_happyhorse_edit" && videoMedia.reference_videos.length !== 1) {
-      alert(ts("视频编辑需要上传一个待编辑视频"));
+      reject(ts("视频编辑需要上传一个待编辑视频"));
       return;
     }
     if (isVeoFramePair && !videoMedia.first_frame?.url) {
-      alert(t("canvas.node.firstFrameRequired"));
+      reject(t("canvas.node.firstFrameRequired"));
       return;
     }
     if (
@@ -1808,9 +2083,18 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       videoMaterialMode === "reference" &&
       videoMedia.reference_images.length === 0
     ) {
-      alert(t("canvas.node.referenceVisualRequired"));
+      reject(t("canvas.node.referenceVisualRequired"));
       return;
     }
+    if (isVideo) {
+      const selectionError = videoSelectionError(workbenchInputSchema, params);
+      if (selectionError) {
+        const label = selectionError === "duration" ? t("video.duration") : selectionError === "resolution" ? t("video.resolution") : selectionError === "orientation" ? t("video.orientation") : t("video.ratio");
+        reject(`${label}不可用`);
+        return;
+      }
+    }
+    setComposerError("");
     const requestVersion = ++mediaRequestRef.current;
     mediaPollRef.current?.();
     setTaskStatus("pending");
@@ -1858,12 +2142,19 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       });
       if (requestVersion !== mediaRequestRef.current) return;
       setTaskStatus(task.status);
-      setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || "" : "");
+      setTaskError(isFailedStatus(task.status) ? task.error_message?.trim() || t("workspace.insufficientBalance") : "");
       setTaskProgress(fallbackProgress(task.status, 8));
-      if (isFailedStatus(task.status)) {
-        alert(task.error_message || t("workspace.insufficientBalance"));
-        return;
+      if (isFailedStatus(task.status)) return;
+      if (mediaSubmitClearsInput(task.status)) {
+        setPrompt("");
+        setRefImages([]);
+        setVideoMedia(EMPTY_VIDEO_MEDIA);
+        setAudioRef(null);
+        setBottom((prev) => ({ ...prev, files: [], asset_ids: [] }));
+        setMediaNotice(t("workspace.submitted"));
       }
+      window.sessionStorage.setItem(activeTaskStorageKey(model.code), JSON.stringify({ task_no: task.task_no }));
+      openedTaskNoRef.current = task.task_no;
       mediaPollRef.current = pollAsync(async (signal) => {
         const nextTask = await api<{
           status: string;
@@ -1872,7 +2163,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         }>(`/api/tasks/${task.task_no}`, { signal });
         if (signal.aborted) return;
         setTaskStatus(nextTask.status);
-        setTaskError(isFailedStatus(nextTask.status) ? nextTask.error_message?.trim() || "" : "");
+        setTaskError(isFailedStatus(nextTask.status) ? nextTask.error_message?.trim() || t("workspace.generationFailed") : "");
         if (nextTask.status === "succeeded") {
           const media = extractTaskOutput(nextTask.output);
           setTaskOutput(media.videoURLs[0]?.url || media.audioURL || media.imageURLs[0] || null);
@@ -1883,7 +2174,6 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
           return;
         }
         if (isFailedStatus(nextTask.status)) {
-          alert(nextTask.error_message || t("workspace.generationFailed"));
           mediaPollRef.current?.();
           return;
         }
@@ -1903,7 +2193,6 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       const message = err instanceof Error ? err.message : t("workspace.submitFailed");
       setTaskStatus("failed");
       setTaskError(message);
-      alert(message);
     }
   };
 
@@ -1956,6 +2245,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   return (
     <div className="model-workspace workspace-surface flex flex-col h-full min-h-0">
+      {mediaNotice ? (
+        <div role="status" className="fixed left-1/2 top-4 z-[80] -translate-x-1/2 rounded-2xl border border-emerald-200 bg-white px-4 py-2.5 text-sm text-emerald-700 shadow-lg">
+          {mediaNotice}
+        </div>
+      ) : null}
       {onOpenModelPicker && (
         <div className="lg:hidden flex items-center gap-2 px-3 py-2 bg-white/70 border-b border-white/60 shrink-0 backdrop-blur-xl dark:bg-white/[0.04] dark:border-white/10">
           <button
@@ -1983,11 +2277,33 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         </div>
       )}
       {/* Top action bar */}
-      <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-1.5 sm:py-3 max-lg:border-b max-lg:border-white/60 shrink-0 flex-wrap bg-white/35 backdrop-blur-xl dark:bg-white/[0.02] dark:border-white/10">
+      <div className="relative z-40 flex items-center justify-between gap-2 px-3 sm:px-5 py-1.5 sm:py-3 max-lg:border-b max-lg:border-white/60 shrink-0 flex-wrap bg-white/35 backdrop-blur-xl dark:bg-white/[0.02] dark:border-white/10">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {seedanceFamily.length > 1 && (
+            <div data-seedance-switcher className="relative min-w-0">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={seedanceMenuOpen}
+                onClick={() => setSeedanceMenuOpen((open) => !open)}
+                className="flex h-9 max-w-[240px] items-center gap-1.5 rounded-xl border border-gray-100 bg-white px-2.5 text-[13px] font-semibold text-gray-800 shadow-sm transition hover:border-gray-200 dark:border-white/10 dark:bg-white/5 dark:text-gray-100 dark:hover:border-white/20"
+              >
+                <span className="truncate">{modelName}</span>
+                <ChevronDown size={14} className={clsx("shrink-0 text-gray-400 transition", seedanceMenuOpen && "rotate-180")} />
+              </button>
+              {seedanceMenuOpen && (
+                <div className="absolute left-0 top-full z-[70] mt-2 w-[280px] max-w-[calc(100vw-2rem)]">
+                  <SeedanceVariantMenu models={seedanceFamily} activeCode={model.code} onSelect={openSeedanceModel} />
+                </div>
+              )}
+            </div>
+          )}
           <button
             onClick={() => {
+              if (shouldConfirmNewTask({ prompt, messages, taskOutput, taskImages, taskVideos }) && !window.confirm(t("workspace.confirmNewTask"))) return;
+              window.sessionStorage.removeItem(activeTaskStorageKey(model.code));
               setMessages([]);
+              setPrompt("");
               setTaskOutput(null);
               setTaskImages([]);
               setTaskVideos([]);
@@ -1998,37 +2314,50 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-primary text-dark text-[13px] font-semibold shadow-sm hover:bg-primary/90 transition"
           >
             <Plus size={15} />
-              <span className="hidden sm:inline">{t("common.newTask")}</span>
+              <span>{t("common.newTask")}</span>
           </button>
-          <div className="relative" data-starai-history>
+          <div data-starai-history className="relative">
             <button
               onClick={openHistory}
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white text-gray-600 text-[13px] shadow-sm border border-gray-100 hover:border-gray-200 transition dark:bg-white/5 dark:text-gray-300 dark:border-white/10 dark:hover:border-white/20"
             >
               <History size={15} />
-              <span className="hidden sm:inline">{t("common.history")}</span>
-              <ChevronDown size={14} className="hidden sm:block" />
+              <span>{t("common.history")}</span>
+              <ChevronDown size={14} />
             </button>
             {historyOpen && (
-              <div className="fixed sm:absolute left-4 right-4 sm:left-0 sm:right-auto sm:mt-2 sm:w-[300px] top-16 sm:top-auto soft-card p-2 z-30 max-h-[60vh] overflow-y-auto">
+              <div className="fixed left-4 right-4 top-[108px] z-[60] max-h-[60vh] overflow-y-auto rounded-2xl border border-gray-100 bg-white p-2 shadow-xl sm:absolute sm:left-0 sm:right-auto sm:top-auto sm:mt-2 sm:w-[320px] dark:border-white/10 dark:bg-gray-900">
+                {historyError && <div className="px-3 py-2 text-xs text-red-500">{historyError}</div>}
                 {historyItems.length === 0 ? (
-                  <div className="text-center text-xs text-gray-400 py-6">{ts(UI_TEXT.historyEmpty)}</div>
+                  <div className="p-5 text-center text-xs text-gray-400">{ts(UI_TEXT.historyEmpty)}</div>
                 ) : (
-                  historyItems.map((item) => (
-                    <button
-                      key={`${item.kind}-${item.id}`}
-                      onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
-                      className="w-full text-left px-3 py-2 rounded-xl hover:bg-gray-50 transition dark:text-gray-200 dark:hover:bg-white/5"
-                    >
-                      <div className="text-sm text-gray-800 truncate dark:text-gray-100">
-                        {item.title || item.id}
+                  <div className="flex flex-col gap-1">
+                    {historyItems.map((item) => (
+                      <div key={`${item.kind}-${item.id}`} className="flex items-start rounded-xl transition hover:bg-gray-50 dark:hover:bg-white/5">
+                        <button
+                          type="button"
+                          onClick={() => (item.kind === "chat" ? loadConversation(item.id) : loadTaskHistory(item.id))}
+                          className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left"
+                        >
+                          <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title || item.id}</div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
+                            <span className="min-w-0 truncate">{new Date(item.updated_at).toLocaleString()}</span>
+                            {item.status && <span className="shrink-0 whitespace-nowrap">{ts(statusLabel(item.status))}</span>}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t("common.delete")}
+                          title={t("common.delete")}
+                          disabled={deletingHistoryId === item.id}
+                          onClick={() => void deleteHistoryItem(item)}
+                          className="m-1 rounded-lg p-2 text-gray-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-500/10"
+                        >
+                          <Trash2 size={14} />
+                        </button>
                       </div>
-                      <div className="text-[11px] text-gray-400 mt-0.5 flex items-center justify-between gap-2">
-                        <span>{new Date(item.updated_at).toLocaleString()}</span>
-                        {item.status && <span>{ts(statusLabel(item.status))}</span>}
-                      </div>
-                    </button>
-                  ))
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -2047,7 +2376,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             )}
           </button>
           {notifOpen && (
-            <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 sm:mt-2 sm:w-[320px] top-16 sm:top-auto soft-card z-30 max-h-[60vh] overflow-hidden flex flex-col min-w-0">
+            <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 sm:mt-2 sm:w-[320px] top-16 sm:top-auto soft-card z-40 max-h-[60vh] overflow-hidden flex flex-col min-w-0">
               <div className="flex items-center justify-between px-3 py-2 shrink-0 border-b border-gray-50 dark:border-white/10">
                 <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
                   {t("notifications.title")}{unread > 0 ? ` (${unread})` : ""}
@@ -2077,7 +2406,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     <button
                       key={n.id}
                       type="button"
-                      onClick={() => markNotifRead(n.id)}
+                      onClick={() => openNotification(n.id)}
                       className={`w-full max-w-full text-left px-3 py-2 rounded-xl transition-colors hover:bg-gray-50 overflow-hidden dark:hover:bg-white/5 ${n.is_read ? "" : "bg-primary/5"}`}
                     >
                       <div className="flex items-start gap-2 min-w-0">
@@ -2087,7 +2416,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                         <div className="min-w-0 flex-1 overflow-hidden">
                           <div className="text-sm text-gray-800 dark:text-gray-100 break-words [overflow-wrap:anywhere]">{notificationTitle(t, n.title, n.type)}</div>
                           <div className="text-[12px] text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere]">
-                            {n.content}
+                            {notificationContent(t, n.content, n.type)}
                           </div>
                           <div className="text-[10px] text-gray-400 mt-1">
                             {new Date(n.created_at).toLocaleString()}
@@ -2106,6 +2435,8 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         </div>
       </div>
 
+      <div className="relative flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Scrollable main */}
       <div className={`flex-1 px-3 sm:px-5 w-full ${hasConversation ? "overflow-y-auto pb-5 sm:pb-6" : "overflow-y-auto max-lg:overflow-y-auto pb-2 sm:pb-3"} min-h-0`}>
         {messages.length === 0 && !taskOutput && !taskStatus ? (
@@ -2195,11 +2526,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
           <div className="max-w-[980px] mx-auto space-y-4 py-4">
             {mmMode ? (
               <div className="soft-card p-4">
-                {messages
-                  .filter((msg) => msg.role === "user")
-                  .map((msg, i) => (
+                {messages.map((msg, i) => (
+                  msg.role === "user" ? (
                     <div key={`mm-user-${i}`} className="mb-4 flex justify-end">
                       <div className="max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed bg-primary text-dark whitespace-pre-wrap">
+                        <MessageAttachments files={msg.attachments} />
                         {msg.content}
                         <div className="mt-2 flex justify-end">
                           <CopyOutputButton
@@ -2210,7 +2541,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                         </div>
                       </div>
                     </div>
-                  ))}
+                  ) : msg.multiRound ? (
+                    <PastMultiRound key={`mm-round-${i}`} snapshot={msg.multiRound} />
+                  ) : null
+                ))}
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <button
@@ -2307,6 +2641,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     >
                       {msg.role === "user" ? (
                         <>
+                          <MessageAttachments files={msg.attachments} />
                           {msg.content}
                           <div className="mt-2 flex items-center justify-end">
                             <CopyOutputButton
@@ -2349,14 +2684,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         ) : (
           <div className="max-w-[980px] mx-auto py-4">
             {taskStatus && (
-              <div className="soft-card p-5 mb-4 text-sm">
+              <div id="task-status-card" className="soft-card scroll-mb-6 p-5 mb-4 text-sm">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <span className="text-gray-500">{ts(UI_TEXT.taskStatus)}:</span>
                     <span className={`ml-1 font-medium ${isFailedStatus(taskStatus) ? "text-red-500 dark:text-red-300" : ""}`}>{ts(statusLabel(taskStatus))}</span>
-                    {isFailedStatus(taskStatus) && taskError ? (
-                      <span className="ml-2 break-words text-red-500 dark:text-red-300">{taskError}</span>
-                    ) : null}
                   </div>
                   <div className="flex items-center gap-2 text-xs text-gray-400">
                     {isSucceededStatus(taskStatus) && isImage && taskImages.length > 0 && (
@@ -2370,6 +2702,9 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     )}
                   </div>
                 </div>
+                {isFailedStatus(taskStatus) && taskError ? (
+                  <p className="mt-3 break-words text-sm leading-6 text-red-500 dark:text-red-300">{taskError}</p>
+                ) : null}
                 {!isSucceededStatus(taskStatus) && !isFailedStatus(taskStatus) && (
                   <div className="mt-4 h-2 overflow-hidden rounded-full bg-gray-100">
                     <div
@@ -2402,8 +2737,11 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       </div>
 
       {/* Input section */}
-      <div className="shrink-0 px-3 sm:px-5 pt-2 max-lg:pt-2 pb-4 sm:pb-6 max-lg:pb-4">
+      <div className="max-h-[46vh] shrink-0 overflow-y-auto px-3 sm:px-5 pt-2 max-lg:pt-2 pb-4 sm:pb-6 max-lg:pb-4">
         <div className="w-full max-w-[980px] mx-auto">
+          {composerError ? (
+            <p role="alert" className="mb-2 px-1 text-sm leading-6 text-red-500 dark:text-red-300">{composerError}</p>
+          ) : null}
           <div className="flex items-center justify-between text-xs text-gray-400 mb-2 px-1">
             <div className="flex items-center gap-1.5">
             <Plus size={12} />
@@ -2576,7 +2914,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                               <ChatTopTools value={bottom} onChange={setBottom} showUpload={false} showAssets={false} />
                             )}
                           </>
-                        ) : (
+                        ) : maxVideoAssetRefs > 0 ? (
                           <ChatTopTools
                             value={bottom}
                             onChange={setBottom}
@@ -2588,7 +2926,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                             }
                             maxReferenceImages={maxVideoAssetRefs}
                           />
-                        )}
+                        ) : null}
                         <VideoTopControls
                           schema={workbenchInputSchema}
                           values={params}
@@ -2599,7 +2937,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                       <InputToolbarMeta
                         onPricing={() => setPricingOpen(true)}
                         pricingLabel={mediaPricingLabel}
-                        costHint={estimatedCost != null ? t("workspace.estimatePerRun", { value: estimatedCost.toFixed(2) }) : null}
+                        costHint={videoCostHint}
                       />
                     </div>
                   </div>
@@ -2638,7 +2976,8 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             {isChat ? (
               <div className="flex flex-col">
                 <div className="px-3 pt-3 sm:px-4">
-                  <ChatTopTools value={bottom} onChange={setBottom} showAssets={false} showRole={false} uploadVariant="card" />
+                  {isChatSingle && !acceptsImages && <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">{ts("当前模型不支持图片理解")}</p>}
+                  <ChatTopTools value={bottom} onChange={setBottom} showAssets={false} showRole={false} uploadVariant="card" accept={chatAttachmentAccept(!isChatSingle || acceptsImages)} blockImages={isChatSingle && !acceptsImages} imageBlockedMessage={ts("当前模型不支持图片理解")} />
                 </div>
                 <textarea
                   value={prompt}
@@ -2660,6 +2999,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   config={videoUploadConfig}
                   media={videoMedia}
                   onChange={setVideoMedia}
+                  onError={setComposerError}
                   mode={videoMaterialMode}
                   draftTaskId={String(params.draft_task_id || "")}
                   onDraftTaskIdChange={(value) => setParams({ ...params, draft_task_id: value })}
@@ -2672,6 +3012,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     references={videoMentionsEnabled ? promptReferences : undefined} config={videoUploadConfig}
                     media={videoMedia}
                     onChange={setVideoMedia}
+                    onError={setComposerError}
                     mode={videoMaterialMode}
                     showBudgetNotice={!isGrokVideo && !isZexMiniMax}
                     portraitAssetId={String(params.portrait_asset_id || "")}
@@ -2699,7 +3040,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
             ) : isVideo ? (
               <div className="flex flex-col">
                 <div className="px-3 pt-3 sm:px-4">
-                  <VideoUploadArea references={videoMentionsEnabled ? promptReferences : undefined} config={videoUploadConfig} media={videoMedia} onChange={setVideoMedia} mode={isEnhancedVideoMaterial ? videoMaterialMode : undefined} />
+                  <VideoUploadArea references={videoMentionsEnabled ? promptReferences : undefined} config={videoUploadConfig} media={videoMedia} onChange={setVideoMedia} onError={setComposerError} mode={isEnhancedVideoMaterial ? videoMaterialMode : undefined} />
                 </div>
                 <VideoPromptTextarea enabled={videoMentionsEnabled} references={promptReferences} onValueChange={setPrompt}
                   value={prompt}
@@ -2723,9 +3064,10 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                     </div>
                   ))}
                   {maxRefImages > 0 && refImages.length < maxRefImages ? (
-                    <label className="flex h-14 min-w-20 shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-2 text-gray-400 transition hover:border-primary/40 hover:bg-primary/5 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-primary/10">
+                    <label className={`${REFERENCE_UPLOAD_CARD_CLASS} cursor-pointer transition hover:border-primary/40 hover:bg-primary/5 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-primary/10`}>
                       <Plus size={17} /><span className="text-[10px] whitespace-nowrap">{t("common.reference")} {refImages.length}/{maxRefImages}</span>
-                      <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" disabled={uploading} onChange={(e) => { handleUpload(e.target.files); e.target.value = ""; }} />
+                      <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(IMAGE_FILE_ACCEPT)}</span>
+                      <input type="file" accept={IMAGE_FILE_ACCEPT} multiple className="hidden" disabled={uploading} onChange={(e) => { handleUpload(e.target.files); e.target.value = ""; }} />
                     </label>
                   ) : maxRefImages <= 0 ? <span className="text-xs text-gray-400">{t("model.referenceUnsupported")}</span> : null}
                 </div>
@@ -2740,7 +3082,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </div>
             ) : isAudio && audioConfig.input_layout === "dual" ? (
               <div className="flex flex-col">
-                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} /></div>}
+                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} onError={setComposerError} /></div>}
               <div className="grid grid-cols-1 divide-y divide-gray-50 md:grid-cols-2 md:divide-x md:divide-y-0">
                 <textarea
                   value={prompt}
@@ -2774,7 +3116,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </div>
             ) : isAudio ? (
               <div className="flex flex-col">
-                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} /></div>}
+                {audioConfig.show_upload && <div className="px-3 pt-3 sm:px-4"><AudioUploadButton url={audioRef?.url} name={audioRef?.name} onChange={setAudioRef} onError={setComposerError} /></div>}
                 <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={promptPlaceholder} rows={4} className="w-full resize-none bg-transparent px-4 py-3 text-sm placeholder:text-gray-400 focus:outline-none" onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); } }} />
               </div>
             ) : (
@@ -2841,7 +3183,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                             : "bg-gray-50 border-gray-200 text-gray-600 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
                         }`}
                       >
-                        Web search
+                        {webSearchLabel(locale)}
                       </button>
                     )}
                   </>
@@ -2850,7 +3192,12 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   <>
                     <ImageGenerationToolbar
                       count={imageCount}
-                      onCountChange={setImageCount}
+                      onCountChange={(value) => {
+                        const next = clampGenerationCount(value, imageCountMax);
+                        setImageCount(next.count);
+                        setParams((current) => ({ ...current, count: next.count, n: next.count }));
+                        if (next.clamped) setComposerError(locale.toLowerCase().startsWith("zh") ? `生成数量已调整为 ${next.count}` : `Count adjusted to ${next.count}`);
+                      }}
                       ratio={imageRatio}
                       onRatioChange={setImageRatio}
                       imageSize={imageSize}
@@ -2934,22 +3281,31 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   </span>
                 )}
               <button
-                onClick={submit}
+                onClick={() => {
+                  if (streaming && isChat) {
+                    chatAbortRef.current?.abort();
+                    return;
+                  }
+                  submit();
+                }}
                 disabled={
-                  streaming ||
-                  (isVideo
+                  (streaming && !isChat) ||
+                  (!streaming && (isVideo
                     ? videoConfig.prompt_required !== false && !prompt.trim()
                     : isAudio
                       ? audioConfig.prompt_required !== false && !prompt.trim()
-                      : !prompt.trim())
+                      : !prompt.trim()))
                 }
+                aria-label={streaming && isChat ? ts("停止") : ts("发送")}
                 className="w-9 h-9 rounded-full bg-secondary text-white flex items-center justify-center hover:bg-secondary/90 disabled:opacity-40 transition shadow-md shrink-0"
               >
-                <ArrowUp size={18} />
+                {streaming && isChat ? <Square size={14} /> : <ArrowUp size={18} />}
               </button>
               </div>
             </div>
           </div>
+        </div>
+      </div>
         </div>
       </div>
 
@@ -3019,12 +3375,19 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                 </div>
 
                 <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-                  <input
-                    value={modelSearch}
-                    onChange={(event) => setModelSearch(event.target.value)}
-                    placeholder={t("channel.searchModels")}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100"
-                  />
+                  <div className="relative">
+                    <input
+                      value={modelSearch}
+                      onChange={(event) => setModelSearch(event.target.value)}
+                      placeholder={t("channel.searchModels")}
+                      className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 pr-9 text-sm outline-none focus:border-primary dark:border-white/10 dark:bg-white/5 dark:text-gray-100"
+                    />
+                    {modelSearch ? (
+                      <button type="button" aria-label={t("common.clear")} onClick={() => setModelSearch("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700">
+                        <X size={14} />
+                      </button>
+                    ) : null}
+                  </div>
 
                   <section>
                     <div className="mb-2 flex items-center justify-between gap-3">

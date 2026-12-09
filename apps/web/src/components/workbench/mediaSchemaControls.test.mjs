@@ -3,8 +3,10 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { clampGenerationCount } from "../../lib/clientIssueFixes.ts";
 import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, configureZexUploadProfile } from "../../../../admin/src/lib/multimedia-templates.ts";
-import { buildVideoTaskParams, selectVideoTaskMedia, parseVideoRuntime, videoReferenceCapacity, schemaCountConfig, enumLabel, schemaFieldEntries, isTopPlacementField, canonicalVideoSize, isSizeBasedVideoProfile, invalidVideoReferences } from "../../../../../packages/shared-types/src/videoModel.ts";
+import { buildVideoTaskParams, selectVideoTaskMedia, parseVideoRuntime, videoReferenceCapacity, acceptsVideoReferenceImages, referenceImageRejection, openReferenceUpload, finishReferenceUpload, videoOptionSchema, videoSelectionError, videoDurationScale, schemaCountConfig, enumLabel, schemaFieldEntries, isTopPlacementField, canonicalVideoSize, isSizeBasedVideoProfile, invalidVideoReferences } from "../../../../../packages/shared-types/src/videoModel.ts";
+const referenceUploadFns = { acceptsVideoReferenceImages, referenceImageRejection, openReferenceUpload, finishReferenceUpload };
 
 function sourceFile(path) {
   return ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -110,6 +112,16 @@ test("video toolbar honors configured material labels and descriptions over gene
   assert.equal(ctx.fieldDesc(t,s=>s,"generation_mode",{description:"选择参考素材组合，上传对应素材。"}),"选择参考素材组合，上传对应素材。");
 });
 
+test("optionLabel_missingTranslation_keepsRawRatioAndResolution", () => {
+  const source = sourceFile("video/VideoOptionToolbar.tsx");
+  const ctx = { enumLabel: (prop, value) => prop.enumLabels?.[String(value)] || String(value ?? "") };
+  execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "optionLabel").getText(source), ctx);
+  const t = (key) => key === "video.option.ratio.adaptive" ? "智能适配" : "";
+  assert.equal(ctx.optionLabel(t, s => s, "ratio", { enum: ["16:9", "9:16", "1:1"] }, "16:9"), "16:9");
+  assert.equal(ctx.optionLabel(t, s => s, "resolution", { enum: ["720p", "1080p"] }, "720p"), "720p");
+  assert.equal(ctx.optionLabel(t, s => s, "ratio", {}, "adaptive"), "智能适配");
+});
+
 test("existing system asset dialog filters the requested media kind and confirms into the reference callback", () => {
   const source = sourceFile("BottomBar.tsx");
   const dialog = findNode(source, n => ts.isJsxSelfClosingElement(n) && n.tagName.getText(source) === "SystemAssetLibraryDialog");
@@ -148,7 +160,7 @@ test("Seedance reference uploads and asset picks share one mixed-media budget", 
   const uploadSource = sourceFile("video/VideoUploadArea.tsx");
   const alerts = [];
   let uploads = 0;
-  const context = { exports: {}, React, useState: () => [false, () => {}], useI18n: () => ({ t: key => key, ts: key => key }), videoReferenceCapacity, ArrowRight: "arrow", Film: "film", Music2: "music", Plus: "plus", UserRound: "portrait", X: "close", SeedancePortraitDialog: "portrait-dialog", alert: message => alerts.push(message), uploadAsset: async file => { uploads++; return { url: file.name, name: file.name }; } };
+  const context = { exports: {}, React, useState: () => [false, () => {}], useI18n: () => ({ t: key => key, ts: key => key }), videoReferenceCapacity, ...referenceUploadFns, ArrowRight: "arrow", Film: "film", Music2: "music", Plus: "plus", UserRound: "portrait", X: "close", SeedancePortraitDialog: "portrait-dialog", alert: message => alerts.push(message), uploadAsset: async file => { uploads++; return { url: file.name, name: file.name }; } };
   execute(uploadSource.statements.filter(n => !ts.isImportDeclaration(n)).map(n => n.getText(uploadSource)).join("\n"), context);
   const grokConfig = { ...config, upload_profile: "aliyun_multimodal", max_reference_total: 7, reference_images: { max: 7 }, reference_videos: { max: 0 }, reference_audios: { max: 0 } };
   const grokTree = context.VideoUploadArea({ config: grokConfig, media: { ...media, reference_audios: [] }, mode: "reference", showBudgetNotice: false, onChange() {} });
@@ -158,30 +170,33 @@ test("Seedance reference uploads and asset picks share one mixed-media budget", 
     const modeTree = context.VideoUploadArea({ config, media, mode, onChange() {} });
     assert.equal(elements(modeTree).some(n => n.props?.role === "status"), mode !== "image" && mode !== "video", `${mode} shows the shared quota notice only for mixed materials`);
   }
+  const referenceEntry = (tree) => elements(tree).find(n => n.type === context.ReferenceContentEntry);
+  const expandReference = (tree) => elements(context.ReferenceContentEntry(referenceEntry(tree).props));
+  const imageInput = (tree) => expandReference(tree).find(n => n.type === "input" && String(n.props.accept || "").includes("image/png"));
   for (const mode of ["image", "image_audio", "image_video", "image_video_audio"]) {
     const empty = { first_frame: null, last_frame: null, reference_images: [], reference_videos: [], reference_audios: [] };
     const modeTree = context.VideoUploadArea({ config, media: empty, mode, onChange() {} });
-    const stack = elements(modeTree).find(n => n.type === context.ReferenceImageStack);
-    assert.equal(stack.props.max, 9, `${mode} must allow multiple reference images`);
-    const emptyStack = context.ReferenceImageStack(stack.props);
-    assert.equal(emptyStack.props.multiple, true, `${mode} enables batch selection on the first upload`);
-    const box = context.EmptyUploadBox(emptyStack.props);
-    assert.equal(elements(box).find(n => n.type === "input").props.multiple, true);
+    const entry = referenceEntry(modeTree);
+    assert.equal(elements(modeTree).filter(n => n.type === entry.type).length, 1, `${mode} has one reference-content entry`);
+    assert.equal(entry.props.imageMax, 9, `${mode} must allow multiple reference images`);
+    assert.equal(imageInput(modeTree).props.multiple, true, `${mode} enables batch selection on the first upload`);
+    assert.equal(elements(modeTree).some(n => n.type === context.EmptyUploadBox), false, `${mode} does not split image, video, and audio into separate boxes`);
   }
   const frame = context.FrameSlot({ label: "first", image: null, uploading: false, onUpload() {} });
   assert.equal(context.EmptyUploadBox(frame.props).props.children.find(n => n?.type === "input").props.multiple, undefined, "frame upload stays single-image");
   let updated;
   const tree = context.VideoUploadArea({ config, media, mode: "image_audio", onChange: next => { updated = next; } });
-  const imageStack = elements(tree).find(n => n.type === context.ReferenceImageStack);
-  assert.equal(imageStack.props.max, 6);
-  await imageStack.props.onUpload([{ name: "a" }, { name: "b" }, { name: "c" }]);
+  const entry = referenceEntry(tree);
+  assert.equal(entry.props.imageMax, 6);
+  const upload = (files) => imageInput(tree).props.onChange({ target: { files, value: "" } });
+  await upload([{ name: "a.png", type: "image/png" }, { name: "b.png", type: "image/png" }, { name: "c.png", type: "image/png" }]);
   assert.equal(uploads, 0, "reject excess batch before uploading assets");
   assert.equal(alerts.length, 1);
-  await imageStack.props.onUpload([{ name: "a" }, { name: "b" }]);
+  await upload([{ name: "a.png", type: "image/png" }, { name: "b.png", type: "image/png" }]);
   assert.equal(updated.reference_images.length + updated.reference_audios.length, 9);
   const fullTree = context.VideoUploadArea({ config, media: updated, mode: "image_audio", onChange() {} });
-  assert.equal(elements(fullTree).filter(n => n.type === context.EmptyUploadBox).length, 0, "no audio add slot when combined budget is full");
-  assert.equal(elements(fullTree).find(n => n.type === context.ReferenceImageStack).props.max, 6);
+  assert.equal(expandReference(fullTree).some(n => n.type === "input" && String(n.props.accept || "").includes("audio")), false, "no audio add slot when combined budget is full");
+  assert.equal(referenceEntry(fullTree).props.imageMax, 6);
   const toolbarSource = sourceFile("ModelWorkspace.tsx");
   const branch = findNode(toolbarSource, n => ts.isConditionalExpression(n) && n.condition.getText(toolbarSource) === "(isGatewayVideo || isAliyunMultimodal || isAliyunHappyHorse)");
   let current = media;
@@ -203,7 +218,7 @@ test("Seedance reference uploads and asset picks share one mixed-media budget", 
 
 test("existing upload components and submitted materials follow the selected Zex shape and mode", () => {
   const source = sourceFile("video/VideoUploadArea.tsx");
-  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
+  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,...referenceUploadFns,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
   execute(source.statements.filter(n=>!ts.isImportDeclaration(n)).map(n=>n.getText(source)).join("\n"),ctx);
   const template=MULTIMEDIA_TEMPLATES.find(t=>t.key==="zex_seedance_2_0");
   const form=applyMultimediaTemplate({new_api_model:"",new_api_extra_params:"{}",runtime_rule:"{}"},template.key);
@@ -239,7 +254,7 @@ test("existing upload components and submitted materials follow the selected Zex
 
 test("MiniMax material combinations hide inactive stale uploads and submit only selected kinds", () => {
   const source = sourceFile("video/VideoUploadArea.tsx");
-  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
+  const ctx = {exports:{},React,useState:()=>[false,()=>{}],useI18n:()=>({t:k=>k,ts:k=>k}),videoReferenceCapacity,...referenceUploadFns,ArrowRight:"arrow",Film:"film",Music2:"music",Plus:"plus",UserRound:"portrait",X:"close",SeedancePortraitDialog:"portrait-dialog"};
   execute(source.statements.filter(n=>!ts.isImportDeclaration(n)).map(n=>n.getText(source)).join("\n"),ctx);
   for (const key of ["zex_minimax_h3", "zex_minimax_h3_max"]) {
     const runtime = MULTIMEDIA_TEMPLATES.find(t=>t.key===key).runtime;
@@ -247,11 +262,15 @@ test("MiniMax material combinations hide inactive stale uploads and submit only 
     const media = {first_frame:item("first"),last_frame:item("last"),reference_images:[item("image")],reference_videos:[item("video")],reference_audios:[item("audio")]};
     for (const mode of ["text","image","video","audio","image_audio","image_video","video_audio","image_video_audio","reference"]) {
       const nodes = elements(ctx.VideoUploadArea({config:parseVideoRuntime(runtime),media,onChange(){},mode}));
+      const entry = nodes.find(n => n.type === ctx.ReferenceContentEntry);
+      const visibleNodes = entry ? elements(ctx.ReferenceContentEntry(entry.props)) : nodes;
       const payload = buildVideoTaskParams({generation_mode:mode},media,runtime);
       assert.equal(nodes.some(n=>n.type===ctx.FrameSlot),false);
+      const activeKinds = ["image", "video", "audio"].filter(kind => mode === "reference" || mode.split("_").includes(kind));
+      if (activeKinds.length) assert.equal(nodes.filter(n => n.type === ctx.ReferenceContentEntry).length, 1, `${key}/${mode} uses one reference-content entry`);
       for (const [kind,slot] of [["image","reference_images"],["video","reference_videos"],["audio","reference_audios"]]) {
-        const active = mode==="reference" || mode.split("_").includes(kind);
-        const visible = kind==="image" ? nodes.some(n=>n.type===ctx.ReferenceImageStack) : nodes.some(n=>n.type===ctx.FilledFileCard && n.props.kind===kind);
+        const active = activeKinds.includes(kind);
+        const visible = kind==="image" ? visibleNodes.some(n=>n.type===ctx.FilledImageCard) : visibleNodes.some(n=>n.type===ctx.FilledFileCard && n.props.kind===kind);
         assert.equal(visible,active,`${key}/${mode}/${kind}`);
         assert.equal(slot in payload,active);
       }
@@ -301,7 +320,7 @@ test("model-switch effect resets inherited image count to the new model default 
   const block = findNode(source, (node) => ts.isIfStatement(node) && node.expression.getText(source) === "isImage" && node.thenStatement.getText(source).includes("setImageCount"));
   for (const [defaults, maximum, expected] of [[{}, 1, 1], [{ count: 9 }, 9, 9], [{ count: 9 }, 1, 1], [{ n: 3 }, 9, 3]]) {
     let count = 9;
-    execute(block.getText(source), { isImage: true, defaults, model: { runtime_rule: {} }, imageCountMax: maximum, imageAllowsAutoRatio: false, setImageCount: (value) => { count = value; }, setImageSize: () => {}, setImageRatio: () => {}, defaultImageSizeForConfig: () => "1K", normalizeRatio: (value) => value });
+    execute(block.getText(source), { isImage: true, defaults, model: { runtime_rule: {} }, imageCountMax: maximum, clampGenerationCount, imageAllowsAutoRatio: false, setImageCount: (value) => { count = value; }, setImageSize: () => {}, setImageRatio: () => {}, defaultImageSizeForConfig: () => "1K", normalizeRatio: (value) => value });
     assert.equal(count, expected);
   }
 });
@@ -330,12 +349,13 @@ test("submit guards distinguish required first-frame video, optional first-frame
     [{ isVideo: false, isAudio: true, workbenchInputSchema: { required: ["voice"], properties: { voice: { type: "string", title: "音色 ID" } } }, params: { voice: " " } }, false],
     [{ isVideo: false, isAudio: true, workbenchInputSchema: { required: ["voice"], properties: { voice: { type: "string", title: "音色 ID" } } }, params: { voice: "voice-id" } }, true],
   ]) {
-    const alerts = [];
-    const context = { videoMentionsEnabled: false, promptReferences: [], invalidVideoReferences, isVideo: true, isAudio: false, isImage: false, prompt: "test prompt", videoConfig: {}, audioConfig: {}, imageRuntime: {}, workbenchInputSchema: {}, params: {}, schemaProperties: (schema) => schema.properties || {}, videoMedia: { reference_images: [] }, refImages: [], isMiniMaxH3: false, isGatewayVideo: false, videoMaterialMode: "text", isAliyunMultimodal: false, isAliyunHappyHorse: false, isVeoFramePair: false, isVeoReference: false, isOmniReference: false, t: (key) => key, ts: (key) => key, alert: (message) => alerts.push(message), ...overrides };
+    const composerErrors = [];
+    const context = { videoMentionsEnabled: false, promptReferences: [], invalidVideoReferences, videoSelectionError, isVideo: true, isAudio: false, isImage: false, prompt: "test prompt", videoConfig: {}, audioConfig: {}, imageRuntime: {}, workbenchInputSchema: {}, params: {}, schemaProperties: (schema) => schema.properties || {}, videoMedia: { reference_images: [] }, refImages: [], isMiniMaxH3: false, isGatewayVideo: false, videoMaterialMode: "text", isAliyunMultimodal: false, isAliyunHappyHorse: false, isVeoFramePair: false, isVeoReference: false, isOmniReference: false, t: (key) => key, ts: (key) => key, setComposerError: (message) => composerErrors.push(message), ...overrides };
     context.videoReferenceBudget ||= { total: 0, limit: undefined };
     execute(`async function validate() { ${prefix}\nreturn true; }`, context);
     assert.equal(await context.validate(), expected ? true : undefined);
-    assert.equal(alerts.length, expected ? 0 : 1);
+    assert.equal(composerErrors.length, 1);
+    assert.equal(composerErrors[0] === "", expected);
   }
 });
 
@@ -392,7 +412,7 @@ test("schema count menus narrow runtime capabilities and enforce ranges and cust
 
 test("video menus honor custom titles, explicit select widgets and top order", () => {
   const source = sourceFile("video/VideoOptionToolbar.tsx");
-  const ctx = { exports: {}, React, schemaFieldEntries, isTopPlacementField, FIELD_TITLE_KEY: { duration: "generic" }, useI18n: () => ({ t: s => s, ts: s => s }), SchemaForm: "form", renderFieldControl: (key) => key };
+  const ctx = { exports: {}, React, schemaFieldEntries, isTopPlacementField, videoOptionSchema, videoDurationScale, FIELD_TITLE_KEY: { duration: "generic" }, useI18n: () => ({ t: s => s, ts: s => s }), SchemaForm: "form", renderFieldControl: (key) => key };
   execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "fieldTitle").getText(source), ctx);
   assert.equal(ctx.fieldTitle(s => s, s => s, "duration", { title: "自定义时长" }), "自定义时长");
   execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "VideoTopControls").getText(source), ctx);
@@ -400,6 +420,22 @@ test("video menus honor custom titles, explicit select widgets and top order", (
   assert.deepEqual(elements(tree).filter(n => n.type === "span").map(n => n.props.children[0]), ["generate_audio", "priority"]);
   execute(findNode(source, n => ts.isFunctionDeclaration(n) && n.name?.text === "renderFieldControl").getText(source), ctx);
   assert.equal(ctx.renderFieldControl("duration", { type: "integer", enum: [5, 10], "x-widget": "select" }, 5, () => {}).type, "form");
+  Object.assign(ctx, {
+    React,
+    videoDurationScale,
+    iconFor: () => "icon",
+    fieldTitle: (_t, _ts, _key, prop) => prop.title || "duration",
+    fieldDesc: () => "desc",
+    MediaOptionMenu: ({ activeLabel, children }) => ({ type: "menu", props: { activeLabel, children: children(() => {}) } }),
+  });
+  const picked = [];
+  const slider = ctx.renderFieldControl("duration", { type: "integer", minimum: 4, maximum: 15, multipleOf: 1, default: 5, "x-widget": "slider", title: "时长" }, 8, (key, val) => picked.push([key, val]));
+  assert.equal(slider.props.activeLabel, "8s");
+  const panel = elements(slider.props.children[0]());
+  const range = panel.find((node) => node.type === "input" && node.props.type === "range");
+  assert.deepEqual([range.props.min, range.props.max, range.props.step, range.props.value], [4, 15, 1, 8]);
+  range.props.onChange({ target: { value: "12" } });
+  assert.deepEqual(picked, [["duration", 12]]);
 });
 
 test("size-based video display retains a configured subset and presentation instead of expanding it", () => {
@@ -432,4 +468,16 @@ test("image schema fields remain editable and the same explicit size reaches quo
   execute(`var estimateBody = (${estimate.initializer.arguments[0].getText(source)})();`, ctx);
   assert.equal(JSON.parse(ctx.estimateBody).params.size, "800x1200");
   assert.equal(JSON.parse(ctx.estimateBody).params.count, 3);
+});
+
+test("history opens from the same dropdown as photo and novel and keeps the model intro", () => {
+  const source = sourceFile("ModelWorkspace.tsx");
+  const text = source.getFullText();
+  const panel = text.slice(text.indexOf("data-starai-history"), text.indexOf("{messages.length === 0"));
+  assert.match(panel, /historyOpen && \(/);
+  assert.match(panel, /sm:absolute sm:left-0/);
+  assert.match(panel, /loadTaskHistory\(item\.id\)/);
+  assert.match(panel, /loadConversation\(item\.id\)/);
+  assert.equal(text.includes("inset-y-0 left-0"), false);
+  assert.doesNotMatch(text, /\{!historyOpen && \([\s\S]{0,240}modelDescription/);
 });

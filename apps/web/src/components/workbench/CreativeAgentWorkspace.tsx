@@ -6,7 +6,7 @@ import { type CanvasAgentState } from "./canvasAgentExecution";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { ArrowUp, AudioLines, BrainCircuit, Check, ChevronDown, ChevronRight, Copy, Download, Globe, HelpCircle, History, ImageIcon, Loader2, Maximize2, Menu, Music2, Plus, RotateCcw, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp, Upload, UserRound, Video, X } from "lucide-react";
+import { ArrowUp, AudioLines, BrainCircuit, Check, ChevronDown, ChevronRight, Copy, Download, Globe, HelpCircle, History, ImageIcon, Loader2, Maximize2, Menu, Music2, Plus, RotateCcw, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from "lucide-react";
 import type { Model } from "@starai/shared-types";
 import { API_URL, api, apiCached, legacyAuthHeaders, uploadAsset } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
@@ -17,6 +17,8 @@ import { AgentIcon } from "./AgentIcon";
 import { AgentRichText } from "./AgentRichText";
 import { downloadAgentDocument, requestsAgentDocument } from "./agentDocumentExport";
 import { ChatTopTools, type BottomBarState } from "./BottomBar";
+import { CHAT_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel } from "@/lib/retestDecisions";
+import { appendSuggestion, canSendCustomMedia } from "@/lib/clientIssueFixes";
 import { AGENT_THEMES } from "./categoryMeta";
 import { finalWorkflowMedia, workflowMaterials, workflowOutputIssue, workflowSuccessMessage, updateWorkflowMessages, type TaskState, type WorkflowMessage } from "./creativeAgentWorkflow";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -456,6 +458,8 @@ export function CreativeAgentWorkspace({
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [historyListLoading, setHistoryListLoading] = useState(false);
   const [historyLoadingId, setHistoryLoadingId] = useState("");
+  const [deletingHistoryId, setDeletingHistoryId] = useState("");
+  const [historyError, setHistoryError] = useState("");
   const historyFetchedAtRef = useRef(0);
   const historyListRequestRef = useRef(false);
   const historyRestoreRef = useRef(false);
@@ -649,6 +653,7 @@ export function CreativeAgentWorkspace({
   );
   const customModels = customMediaType === "video" ? videoModels : customMediaType === "speech" ? speechModels : customMediaType === "music" ? musicModels : imageModels;
   const customModelCode = customMediaType === "video" ? videoModelCode : customMediaType === "speech" ? speechModelCode : customMediaType === "music" ? musicModelCode : imageModelCode;
+  const customMediaBlocked = customEnabled && !canSendCustomMedia(customMediaType, customModelCode);
   const activeMobileFeature = CREATIVE_FEATURES[activeFeature] || CREATIVE_FEATURES[0];
   const ActiveMobileFeatureIcon = MOBILE_FEATURE_ICONS[activeFeature] || Sparkles;
 
@@ -670,8 +675,10 @@ export function CreativeAgentWorkspace({
         assetsChangedRef.current = true;
         setBottom((current) => ({ ...current, files: [...current.files, ...uploaded] }));
       }
-      const failed = results.length - uploaded.length;
-      if (failed > 0) setError(`${failed} 个素材上传失败，已保留其余 ${uploaded.length} 个成功素材`);
+      const rejected = results.find((result) => result.status === "rejected");
+      if (rejected && rejected.status === "rejected") {
+        setError(rejected.reason instanceof Error ? rejected.reason.message : t("素材上传失败"));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("素材上传失败"));
     } finally {
@@ -994,9 +1001,10 @@ export function CreativeAgentWorkspace({
     }
   };
 
-  const resetSession = () => {
+  const resetSession = (options?: boolean | { force?: boolean }) => {
+    const force = options === true || (typeof options === "object" && options?.force === true);
     setPendingRetry(null);
-    if (busy) return;
+    if (busy && !force) return;
     sessionEpoch.current++;
     draftRef.current = null;
     assetsChangedRef.current = false;
@@ -1029,6 +1037,26 @@ export function CreativeAgentWorkspace({
       .then((items) => { setHistoryItems(items || []); historyFetchedAtRef.current = Date.now(); })
       .catch((err) => setError(err instanceof Error ? err.message : t("历史任务加载失败")))
       .finally(() => { historyListRequestRef.current = false; setHistoryListLoading(false); });
+  };
+
+  const deleteHistory = async (publicID: string) => {
+    if (deletingHistoryId) return;
+    if (!window.confirm(t("common.confirmDeleteHistory"))) return;
+    setHistoryError("");
+    setDeletingHistoryId(publicID);
+    try {
+      await api(`/api/chat/conversations/${encodeURIComponent(publicID)}`, { method: "DELETE" });
+      setHistoryItems((items) => items.filter((item) => item.public_id !== publicID));
+      historyFetchedAtRef.current = Date.now();
+      if (conversationIdRef.current === publicID) {
+        resetSession(true);
+        setHistoryOpen(true);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : t("common.deleteFailed"));
+    } finally {
+      setDeletingHistoryId("");
+    }
   };
 
   const loadHistory = async (publicID: string) => {
@@ -1303,7 +1331,7 @@ export function CreativeAgentWorkspace({
 
       <div className="relative z-50 flex shrink-0 items-center justify-between gap-2 border-b border-white/60 bg-white/35 px-3 py-1.5 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.02] sm:px-5 sm:py-3">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <button type="button" onClick={resetSession} disabled={busy} aria-label={t("新任务")} className="flex h-9 items-center gap-1.5 rounded-xl bg-primary px-2.5 text-[13px] font-semibold text-dark shadow-sm transition hover:bg-primary/90 disabled:opacity-50 sm:px-3">
+          <button type="button" onClick={() => resetSession()} disabled={busy} aria-label={t("新任务")} className="flex h-9 items-center gap-1.5 rounded-xl bg-primary px-2.5 text-[13px] font-semibold text-dark shadow-sm transition hover:bg-primary/90 disabled:opacity-50 sm:px-3">
             <Plus size={15} /><span className="hidden sm:inline">{ts("新任务")}</span>
           </button>
           <div className="relative">
@@ -1315,13 +1343,23 @@ export function CreativeAgentWorkspace({
                 {historyListLoading ? (
                   <div className="flex items-center justify-center gap-2 py-6 text-xs text-gray-400"><Loader2 size={14} className="animate-spin" />{ts("正在加载历史任务")}</div>
                 ) : historyItems.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-gray-400">{ts("暂无历史任务")}</div>
-                ) : historyItems.map((item) => (
-                  <button key={item.public_id} type="button" onClick={() => void loadHistory(item.public_id)} disabled={!!historyLoadingId} className="w-full rounded-xl px-3 py-2 text-left transition hover:bg-gray-50 disabled:opacity-50 dark:hover:bg-white/5">
-                    <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title?.replace(/^(?:Agent 通用智能体|Ageng 通用智能体|Agneg 通用智能体|通用智能体)：/, "") || item.public_id}</div>
-                    <div className="mt-0.5 text-[10px] text-gray-400">{historyLoadingId === item.public_id ? t("正在打开...") : new Date(item.updated_at).toLocaleString()}</div>
-                  </button>
-                ))}
+                  <div className="py-6 text-center text-xs text-gray-400">{historyError || ts("暂无历史任务")}</div>
+                ) : (
+                  <>
+                    {historyError && <div className="px-3 py-2 text-xs text-red-500">{historyError}</div>}
+                    {historyItems.map((item) => (
+                      <div key={item.public_id} className="flex items-start rounded-xl transition hover:bg-gray-50 dark:hover:bg-white/5">
+                        <button type="button" onClick={() => void loadHistory(item.public_id)} disabled={!!historyLoadingId || deletingHistoryId === item.public_id} className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left disabled:opacity-50">
+                          <div className="truncate text-sm text-gray-800 dark:text-gray-100">{item.title?.replace(/^(?:Agent 通用智能体|Ageng 通用智能体|Agneg 通用智能体|通用智能体)：/, "") || item.public_id}</div>
+                          <div className="mt-0.5 text-[10px] text-gray-400">{historyLoadingId === item.public_id ? t("正在打开...") : new Date(item.updated_at).toLocaleString()}</div>
+                        </button>
+                        <button type="button" aria-label={t("common.delete")} title={t("common.delete")} disabled={!!historyLoadingId || deletingHistoryId === item.public_id} onClick={() => void deleteHistory(item.public_id)} className="m-1 rounded-lg p-2 text-gray-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-500/10">
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1363,7 +1401,11 @@ export function CreativeAgentWorkspace({
               heroTags={HOT_PROMPTS.map(ts)}
               features={CREATIVE_FEATURES.map((feature) => ({ ...feature, title: ts(feature.title), subtitle: ts(feature.subtitle) }))}
               activeIndex={activeFeature}
-              onSelect={setActiveFeature}
+              onSelect={(index) => {
+                setActiveFeature(index);
+                setPrompt((current) => appendSuggestion(current, ts(HOT_PROMPTS[index] || "")));
+              }}
+              onPickTag={(index) => setPrompt((current) => appendSuggestion(current, ts(HOT_PROMPTS[index] || "")))}
               theme={AGENT_THEMES.comic}
               generationType="mixed"
               compactOnMobile
@@ -1428,13 +1470,14 @@ export function CreativeAgentWorkspace({
                       <div className="mt-2 rounded-xl border border-primary/30 bg-primary/5 p-3">
                         <div className="text-xs text-gray-500">{message.planState === "pending" ? t("待确认 · 确认后会调用模型并产生相应费用") : message.planState === "submitted" ? message.plan.plan_version ? t("已提交确认方案") : t("历史已执行任务（旧版）") : t("历史或已失效方案 · 更新后确认即可继续")}</div>
                         {message.plan.model_code ? <div className="mt-1 text-xs">方案版本：{message.plan.plan_version || "旧版"} · 模型：{message.plan.model_code}</div> : null}
+                        {message.plan.intent === "video" ? <div className="mt-1 text-xs">{message.plan.model_code ? ts(`将使用视频模型：${message.plan.model_code}`) : ts("将使用视频模型：未指定，不能生成")}</div> : null}
                         {message.plan.workflow_code ? <div className="mt-1 text-xs text-gray-600 dark:text-gray-300">工作流：{message.plan.workflow_code}{typeof message.plan.route_confidence === "number" && message.plan.route_confidence > 0 ? ` · 匹配度 ${Math.round(message.plan.route_confidence * 100)}%` : ""}{message.plan.route_changed ? ` · ${ts("已按新需求切换")}` : ""}{message.plan.route_reason ? ` · ${message.plan.route_reason}` : ""}</div> : null}
                         {message.plan.model_selection_reason ? <div className="mt-1 text-xs text-gray-500">{message.plan.model_selection_reason}</div> : null}
                         {message.plan.cost_estimate_note ? <div className="mt-1 rounded-lg bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{message.plan.cost_estimate_available && typeof message.plan.estimated_cost === "number" ? `${t("预计费用")}：${message.plan.estimated_cost.toFixed(4)}（${t("账户计费单位")}） · ` : ""}{message.plan.cost_estimate_note}</div> : null}
                         {message.plan.slots ? <div className="mt-1 text-xs text-gray-500">{[message.plan.slots.platform ? `用途：${message.plan.slots.platform}` : "", message.plan.slots.target_duration_sec ? `${message.plan.slots.target_duration_sec} 秒` : "", message.plan.slots.aspect_ratio === "16:9" ? t("16:9 横屏") : message.plan.slots.aspect_ratio === "9:16" ? t("9:16 竖屏") : message.plan.slots.aspect_ratio, message.plan.slots.character, message.plan.slots.style].filter(Boolean).join(" · ")}</div> : null}
                         <details className="mt-2"><summary className="cursor-pointer">{ts("查看完整方案 / 文案")}</summary><div className="mt-2 whitespace-pre-wrap">{message.plan.prompt || String(message.plan.slots?.generation_prompt || message.plan.slots?.script || ts("尚未形成可执行正文，请先完善需求"))}</div></details>
                         {message.planState === "pending" ? <div className="mt-3 flex flex-wrap gap-2">
-                          <button type="button" disabled={busy} onClick={() => void confirmPlan(index)} className="rounded-lg bg-primary px-4 py-2 text-dark disabled:opacity-50">{ts("确认并开始生成")}</button>
+                          <button type="button" disabled={busy || (message.plan.intent === "video" && !message.plan.model_code)} onClick={() => void confirmPlan(index)} className="rounded-lg bg-primary px-4 py-2 text-dark disabled:opacity-50">{ts("确认并开始生成")}</button>
                           <button type="button" disabled={busy} onClick={() => void cancelPlan(index)} className="rounded-lg border border-gray-300 px-4 py-2">{ts("取消")}</button>
                           <span className="self-center text-xs text-gray-500">{ts("修改需求可直接在下方输入")}</span>
                         </div> : null}
@@ -1571,12 +1614,12 @@ export function CreativeAgentWorkspace({
               <button type="button" onClick={() => setGuideOpen(true)} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs text-gray-500 transition hover:bg-gray-50 hover:text-gray-700 dark:text-gray-300 dark:hover:bg-white/5 dark:hover:text-white"><HelpCircle size={15} />{ts("玩法说明")}</button>
             </div>
             <div className="flex min-h-[62px] items-center gap-2 px-2 py-2 sm:min-h-[104px] sm:items-stretch sm:gap-3 sm:px-4 sm:py-3">
-              <button type="button" onClick={() => uploadRef.current?.click()} disabled={uploading || bottom.files.length >= 10} className="relative flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50 text-gray-500 transition hover:border-primary/40 hover:bg-primary/5 hover:text-primary disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 sm:h-auto sm:w-20 sm:gap-1.5 sm:rounded-2xl" aria-label={t("上传素材")}>
-                {uploading ? <Loader2 size={19} className="animate-spin text-primary" /> : <Upload size={19} />}
-                <span className="hidden text-[10px] sm:block">{uploading ? t("上传中") : t("上传文件")}</span>
-                <span className="absolute -bottom-1 -right-1 rounded-full bg-gray-700 px-1 text-[8px] leading-4 text-white dark:bg-gray-200 dark:text-gray-900 sm:static sm:bg-transparent sm:px-0 sm:text-[9px] sm:leading-normal sm:text-gray-400 dark:sm:bg-transparent dark:sm:text-gray-400">{bottom.files.length}/10</span>
+              <button type="button" onClick={() => uploadRef.current?.click()} disabled={uploading || bottom.files.length >= 10} className={`${REFERENCE_UPLOAD_CARD_CLASS} relative cursor-pointer transition hover:border-primary/40 hover:bg-primary/5 hover:text-primary disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300`} aria-label={t("上传素材")}>
+                {uploading ? <Loader2 size={17} className="animate-spin text-primary" /> : <Upload size={17} />}
+                <span className="whitespace-nowrap text-[10px]">{uploading ? t("上传中") : t("上传文件")} {bottom.files.length}/10</span>
+                <span className="max-w-24 truncate text-[9px] leading-tight">{acceptTypeLabel(CHAT_FILE_ACCEPT)}</span>
               </button>
-              <input ref={uploadRef} type="file" multiple accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.md" className="hidden" onChange={(event) => { void uploadFiles(event.target.files); event.target.value = ""; }} />
+              <input ref={uploadRef} type="file" multiple accept={CHAT_FILE_ACCEPT} className="hidden" onChange={(event) => { void uploadFiles(event.target.files); event.target.value = ""; }} />
               <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendMessage(); } }} placeholder={t("描述想法，或上传参考素材直接创作。")} rows={3} aria-label={t("创作需求")} className="min-h-[48px] min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm leading-relaxed text-gray-700 outline-none placeholder:text-gray-400 dark:text-gray-100 dark:placeholder:text-gray-500 sm:min-h-[88px] sm:py-2" />
             </div>
             {bottom.files.length > 0 && (
@@ -1618,7 +1661,8 @@ export function CreativeAgentWorkspace({
                 )}
                 {assetIDs.length > 0 && <span className="whitespace-nowrap text-xs text-gray-400">{ts("已选素材")} {assetIDs.length}</span>}
               </fieldset>
-              <button type="button" onClick={() => void sendMessage()} disabled={busy || !prompt.trim() || !chatModelCode} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary text-white shadow-md transition hover:bg-secondary/90 disabled:opacity-40 sm:h-12 sm:w-12" aria-label={t("发送")}>
+              {customMediaBlocked ? <span className="max-w-28 text-right text-[11px] leading-4 text-amber-600">{ts("请先选择语音或音乐模型")}</span> : null}
+              <button type="button" onClick={() => void sendMessage()} disabled={busy || !prompt.trim() || !chatModelCode || customMediaBlocked} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary text-white shadow-md transition hover:bg-secondary/90 disabled:opacity-40 sm:h-12 sm:w-12" aria-label={t("发送")}>
                 {busy ? <Loader2 size={20} className="animate-spin" /> : <ArrowUp size={20} />}
               </button>
             </div>

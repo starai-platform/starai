@@ -125,18 +125,12 @@ func (s *AuthService) grantSignupBonusTx(ctx context.Context, tx pgx.Tx, userID 
 	if json.Unmarshal(raw, &bonus) != nil || bonus <= 0 {
 		return nil
 	}
-	var balance float64
-	if err := tx.QueryRow(ctx, `SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance); err != nil {
-		return err
-	}
-	newBalance := balance + bonus
-	if _, err := tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, userID); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		VALUES ($1,'signup_bonus','in',$2,$3,'user',$4,'注册赠送算力')`,
-		userID, bonus, newBalance, fmt.Sprintf("%d", userID))
+	ref := fmt.Sprintf("%d", userID)
+	_, err := billing.GrantTx(ctx, tx, billing.GrantInput{
+		UserID: userID, Amount: bonus, Source: billing.SourceSignupBonus,
+		GrantKey: "signup_bonus:" + ref,
+		TxType:   "signup_bonus", RefType: "user", RefID: ref, Remark: "注册赠送算力",
+	})
 	return err
 }
 
@@ -260,13 +254,26 @@ type UpdateProfileInput struct {
 
 func (s *AuthService) UpdateProfile(ctx context.Context, userID int64, input UpdateProfileInput) (*UserProfile, error) {
 	if input.Nickname != nil {
-		s.db.Exec(ctx, `UPDATE users SET nickname=$1, updated_at=now() WHERE id=$2`, *input.Nickname, userID)
+		if nicknameTooLong(*input.Nickname) {
+			return nil, errors.New("昵称不能超过 64 个字符")
+		}
+		tag, err := s.db.Exec(ctx, `UPDATE users SET nickname=$1, updated_at=now() WHERE id=$2`, *input.Nickname, userID)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, errors.New("昵称保存失败")
+		}
 	}
 	if input.Avatar != nil {
-		s.db.Exec(ctx, `UPDATE users SET avatar_url=$1, updated_at=now() WHERE id=$2`, *input.Avatar, userID)
+		if _, err := s.db.Exec(ctx, `UPDATE users SET avatar_url=$1, updated_at=now() WHERE id=$2`, *input.Avatar, userID); err != nil {
+			return nil, err
+		}
 	}
 	if input.Locale != nil {
-		s.db.Exec(ctx, `UPDATE users SET locale=$1, updated_at=now() WHERE id=$2`, *input.Locale, userID)
+		if _, err := s.db.Exec(ctx, `UPDATE users SET locale=$1, updated_at=now() WHERE id=$2`, *input.Locale, userID); err != nil {
+			return nil, err
+		}
 	}
 	return s.GetMe(ctx, userID)
 }
@@ -287,6 +294,9 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID int64, oldPassw
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(oldPassword)) != nil {
 		return errors.New("原密码错误")
+	}
+	if samePassword(oldPassword, newPassword) {
+		return errors.New("新密码与原密码相同，无需修改")
 	}
 	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 10)
 	if err != nil {

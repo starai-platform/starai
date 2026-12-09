@@ -11,7 +11,10 @@ type Purchase = {
   term: "month" | "year";
   months: number;
   order_no: string;
+  /** The payment that created the purchase. */
   amount: number;
+  /** The first payment plus the paid upgrades. */
+  paid_total?: number;
   currency: string;
   starts_at: string;
   ends_at: string;
@@ -57,6 +60,14 @@ function money(amount: number, currency: string) {
   }
 }
 
+/** What the user paid for a purchase in total, and how, when it was upgraded. */
+function paidLabel(p: Purchase) {
+  const total = p.paid_total ?? p.amount;
+  const upgrades = Math.round((total - p.amount) * 100) / 100;
+  if (upgrades <= 0) return money(total, p.currency);
+  return `${money(total, p.currency)}（首次 ${money(p.amount, p.currency)} + 升级补差价 ${money(upgrades, p.currency)}）`;
+}
+
 function StatusBadge({ status }: { status: string }) {
   const meta = STATUS_META[status] || { label: status, className: "bg-gray-100 text-gray-500" };
   return <span className={`rounded-full px-2 py-1 text-xs ${meta.className}`}>{meta.label}</span>;
@@ -100,7 +111,7 @@ export default function SubscriptionsPage() {
         <div>
           <h1 className="text-2xl font-bold text-gray-950">套餐购买记录</h1>
           <p className="mt-1 max-w-3xl text-sm text-gray-500">
-            每次付款成功生成一条购买记录。有效期内再次购买会顺延到当前套餐之后（排队中）；年付的算力每月开始时自动发放。套餐不自动续费，退款需在支付渠道处理后，用余额调整功能人工处理算力。
+            每次购买付款成功生成一条购买记录，升级记在原购买上，金额为实付合计（第一次付款加升级补的差价）。套餐生效期间用户只能升级；购买前打开的付款页在有效期内付款时，会顺延到当前套餐之后（排队中）。年付的算力每月开始时自动发放。套餐不自动续费，退款需在支付渠道处理后，用余额调整功能人工处理算力。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -141,7 +152,7 @@ export default function SubscriptionsPage() {
             <tr>
               <th className="px-4 py-3 text-left">用户</th>
               <th className="px-4 py-3 text-left">套餐</th>
-              <th className="px-4 py-3 text-left">金额</th>
+              <th className="px-4 py-3 text-left">实付金额</th>
               <th className="px-4 py-3 text-left">起止时间</th>
               <th className="px-4 py-3 text-left">状态</th>
               <th className="px-4 py-3 text-left">购买时间</th>
@@ -158,7 +169,7 @@ export default function SubscriptionsPage() {
                 <td className="px-4 py-3">
                   {p.plan_name} · {p.term === "year" ? "年付" : "月付"}
                 </td>
-                <td className="px-4 py-3">{money(p.amount, p.currency)}</td>
+                <td className="px-4 py-3">{money(p.paid_total ?? p.amount, p.currency)}</td>
                 <td className="px-4 py-3 text-gray-500">
                   {time(p.starts_at)} – {time(p.ends_at)}
                 </td>
@@ -240,7 +251,7 @@ function PurchaseDetail({ publicID, onClose }: { publicID: string; onClose: () =
               <Info label="购买 ID" value={p.public_id} />
               <Info label="状态" value={STATUS_META[p.status]?.label || p.status} />
               <Info label="当前套餐" value={`${p.plan_name} · ${p.term === "year" ? "年付（12 个月）" : "月付（1 个月）"}`} />
-              <Info label="实付金额" value={money(p.amount, p.currency)} />
+              <Info label="实付金额" value={paidLabel(p)} />
               <Info label="起止时间" value={`${time(p.starts_at)} – ${time(p.ends_at)}`} />
             </div>
 

@@ -83,7 +83,7 @@
   - 订单状态沿用 `GET /api/payment/orders/:order_no`。
 - **管理端**：
   - `GET`、`POST /admin/api/subscription-plans`：保存需要超级管理员，并记录操作日志。
-  - `GET /admin/api/subscriptions`：购买记录，按状态筛选、分页。
+  - `GET /admin/api/subscriptions`：购买记录，按状态筛选、分页。金额同时返回第一次付款（`amount`）和实付合计（`paid_total`，加上已付款的升级订单），列表和详情都显示实付合计。
   - `GET /admin/api/subscriptions/:id`：详情，包括每月发放和相关订单。
 
 ### D8. 前端

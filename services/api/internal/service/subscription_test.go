@@ -875,8 +875,12 @@ func TestPlanAdminListAndDetail(t *testing.T) {
 	if err != nil || total != 1 || items[0].Status != PurchaseActive || items[0].PlanCode != std.Code || items[0].Months != 12 {
 		t.Fatalf("active purchases = %+v (%d), %v", items, total, err)
 	}
+	// 实付金额是第一次付款加升级补的差价
+	if items[0].Amount != 100 || items[0].PaidTotal != 200 {
+		t.Fatalf("active purchase paid: first %v, total %v", items[0].Amount, items[0].PaidTotal)
+	}
 	queued, total, err := e.svc.ListPurchases(e.ctx, PurchaseQueued, items[0].UserPublicID, 1, 20)
-	if err != nil || total != 1 || queued[0].Term != PlanTermMonth {
+	if err != nil || total != 1 || queued[0].Term != PlanTermMonth || queued[0].PaidTotal != 10 {
 		t.Fatalf("queued purchases = %+v (%d), %v", queued, total, err)
 	}
 	if _, _, err := e.svc.ListPurchases(e.ctx, "bogus", "", 1, 20); err == nil {
@@ -885,6 +889,9 @@ func TestPlanAdminListAndDetail(t *testing.T) {
 	detail, err := e.svc.PurchaseDetail(e.ctx, items[0].PublicID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if detail.Purchase.PaidTotal != 200 {
+		t.Fatalf("detail paid total = %v", detail.Purchase.PaidTotal)
 	}
 	granted := 0
 	for _, g := range detail.Grants {

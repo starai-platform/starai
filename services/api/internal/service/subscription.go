@@ -272,17 +272,20 @@ func fitsCurrency(amount float64, currency string) bool {
 // ---------------------------------------------------------------------------
 
 type PlanPurchaseDTO struct {
-	ID           int64     `json:"-"`
-	PublicID     string    `json:"public_id"`
-	UserID       int64     `json:"-"`
-	PlanID       int64     `json:"-"`
-	PlanCode     string    `json:"plan_code"`
-	PlanName     string    `json:"plan_name"`
-	TierRank     int       `json:"tier_rank"`
-	Term         string    `json:"term"`
-	Months       int       `json:"months"`
-	OrderNo      string    `json:"order_no"`
-	Amount       float64   `json:"amount"`
+	ID       int64   `json:"-"`
+	PublicID string  `json:"public_id"`
+	UserID   int64   `json:"-"`
+	PlanID   int64   `json:"-"`
+	PlanCode string  `json:"plan_code"`
+	PlanName string  `json:"plan_name"`
+	TierRank int     `json:"tier_rank"`
+	Term     string  `json:"term"`
+	Months   int     `json:"months"`
+	OrderNo  string  `json:"order_no"`
+	Amount   float64 `json:"amount"`
+	// PaidTotal is the first payment plus the purchase's paid upgrades. Only the admin
+	// list and detail set it.
+	PaidTotal    float64   `json:"paid_total,omitempty"`
 	Currency     string    `json:"currency"`
 	StartsAt     time.Time `json:"starts_at"`
 	EndsAt       time.Time `json:"ends_at"`
@@ -1114,6 +1117,46 @@ type PlanOrderDTO struct {
 	CreatedAt time.Time  `json:"created_at"`
 }
 
+// fillPaidTotals sets PaidTotal on each purchase: Amount, which stays the payment that
+// created it, plus its paid upgrade orders.
+func (s *SubscriptionService) fillPaidTotals(ctx context.Context, items []PlanPurchaseDTO) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(items))
+	users := make([]int64, len(items))
+	for i, p := range items {
+		ids[i], users[i] = p.ID, p.UserID
+		items[i].PaidTotal = p.Amount
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT subscription_purchase_id, SUM(amount)::float8 FROM orders
+		WHERE user_id = ANY($1) AND subscription_purchase_id = ANY($2) AND order_type=$3 AND status='paid'
+		GROUP BY subscription_purchase_id`, users, ids, OrderTypePlanUpgrade)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	upgrades := map[int64]float64{}
+	for rows.Next() {
+		var id int64
+		var sum float64
+		if err := rows.Scan(&id, &sum); err != nil {
+			return err
+		}
+		upgrades[id] = sum
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		if extra, ok := upgrades[items[i].ID]; ok {
+			items[i].PaidTotal = roundToCurrency(items[i].Amount+extra, items[i].Currency)
+		}
+	}
+	return nil
+}
+
 type PurchaseDetailDTO struct {
 	Purchase PlanPurchaseDTO `json:"purchase"`
 	Grants   []PlanGrantDTO  `json:"grants"`
@@ -1160,7 +1203,10 @@ func (s *SubscriptionService) ListPurchases(ctx context.Context, status, search 
 		return nil, 0, err
 	}
 	items, err := collectPurchases(rows, now)
-	return items, total, err
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, s.fillPaidTotals(ctx, items)
 }
 
 // PurchaseDetail returns a purchase with its monthly grants and payment orders.
@@ -1173,7 +1219,11 @@ func (s *SubscriptionService) PurchaseDetail(ctx context.Context, publicID strin
 	if err != nil {
 		return nil, err
 	}
-	out := &PurchaseDetailDTO{Purchase: purchase, Orders: []PlanOrderDTO{}}
+	single := []PlanPurchaseDTO{purchase}
+	if err := s.fillPaidTotals(ctx, single); err != nil {
+		return nil, err
+	}
+	out := &PurchaseDetailDTO{Purchase: single[0], Orders: []PlanOrderDTO{}}
 	rows, err := s.db.Query(ctx, `SELECT `+grantColumns+grantFrom+` WHERE g.purchase_id=$1 ORDER BY g.month_index, g.kind, g.id`, purchase.ID)
 	if err != nil {
 		return nil, err

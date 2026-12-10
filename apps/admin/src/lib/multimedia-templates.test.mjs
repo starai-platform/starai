@@ -303,7 +303,7 @@ test("saving advanced gateway material defaults synchronizes workbench params an
 
 test("gateway templates retain credentials and explicit identity while resetting provider params and prices", () => {
   const current = { new_api_model: "custom-model-alias", runtime_rule: '{"upstream":{"adapter":"old","static":{"old":true}}}', new_api_extra_params: JSON.stringify({ connection: { base_url: "https://gateway.test", api_key: "test-key" }, custom: true }) };
-  assert.equal(MULTIMEDIA_TEMPLATES.length, 29);
+  assert.equal(MULTIMEDIA_TEMPLATES.length, 33);
   assert.equal(new Set(MULTIMEDIA_TEMPLATES.map((item) => item.key)).size, MULTIMEDIA_TEMPLATES.length);
   for (const template of MULTIMEDIA_TEMPLATES) {
     const form = applyMultimediaTemplate(current, template.key);

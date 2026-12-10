@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { clampGenerationCount } from "../../lib/clientIssueFixes.ts";
 import { MULTIMEDIA_TEMPLATES, applyMultimediaTemplate, configureZexUploadProfile } from "../../../../admin/src/lib/multimedia-templates.ts";
 import { buildVideoTaskParams, selectVideoTaskMedia, parseVideoRuntime, videoReferenceCapacity, acceptsVideoReferenceImages, referenceImageRejection, openReferenceUpload, finishReferenceUpload, videoOptionSchema, videoSelectionError, videoDurationScale, schemaCountConfig, enumLabel, schemaFieldEntries, isTopPlacementField, canonicalVideoSize, isSizeBasedVideoProfile, invalidVideoReferences } from "../../../../../packages/shared-types/src/videoModel.ts";
 const referenceUploadFns = { acceptsVideoReferenceImages, referenceImageRejection, openReferenceUpload, finishReferenceUpload };
@@ -319,7 +320,7 @@ test("model-switch effect resets inherited image count to the new model default 
   const block = findNode(source, (node) => ts.isIfStatement(node) && node.expression.getText(source) === "isImage" && node.thenStatement.getText(source).includes("setImageCount"));
   for (const [defaults, maximum, expected] of [[{}, 1, 1], [{ count: 9 }, 9, 9], [{ count: 9 }, 1, 1], [{ n: 3 }, 9, 3]]) {
     let count = 9;
-    execute(block.getText(source), { isImage: true, defaults, model: { runtime_rule: {} }, imageCountMax: maximum, imageAllowsAutoRatio: false, setImageCount: (value) => { count = value; }, setImageSize: () => {}, setImageRatio: () => {}, defaultImageSizeForConfig: () => "1K", normalizeRatio: (value) => value });
+    execute(block.getText(source), { isImage: true, defaults, model: { runtime_rule: {} }, imageCountMax: maximum, clampGenerationCount, imageAllowsAutoRatio: false, setImageCount: (value) => { count = value; }, setImageSize: () => {}, setImageRatio: () => {}, defaultImageSizeForConfig: () => "1K", normalizeRatio: (value) => value });
     assert.equal(count, expected);
   }
 });
@@ -348,12 +349,13 @@ test("submit guards distinguish required first-frame video, optional first-frame
     [{ isVideo: false, isAudio: true, workbenchInputSchema: { required: ["voice"], properties: { voice: { type: "string", title: "音色 ID" } } }, params: { voice: " " } }, false],
     [{ isVideo: false, isAudio: true, workbenchInputSchema: { required: ["voice"], properties: { voice: { type: "string", title: "音色 ID" } } }, params: { voice: "voice-id" } }, true],
   ]) {
-    const alerts = [];
-    const context = { videoMentionsEnabled: false, promptReferences: [], invalidVideoReferences, videoSelectionError, isVideo: true, isAudio: false, isImage: false, prompt: "test prompt", videoConfig: {}, audioConfig: {}, imageRuntime: {}, workbenchInputSchema: {}, params: {}, schemaProperties: (schema) => schema.properties || {}, videoMedia: { reference_images: [] }, refImages: [], isMiniMaxH3: false, isGatewayVideo: false, videoMaterialMode: "text", isAliyunMultimodal: false, isAliyunHappyHorse: false, isVeoFramePair: false, isVeoReference: false, isOmniReference: false, t: (key) => key, ts: (key) => key, alert: (message) => alerts.push(message), ...overrides };
+    const composerErrors = [];
+    const context = { videoMentionsEnabled: false, promptReferences: [], invalidVideoReferences, videoSelectionError, isVideo: true, isAudio: false, isImage: false, prompt: "test prompt", videoConfig: {}, audioConfig: {}, imageRuntime: {}, workbenchInputSchema: {}, params: {}, schemaProperties: (schema) => schema.properties || {}, videoMedia: { reference_images: [] }, refImages: [], isMiniMaxH3: false, isGatewayVideo: false, videoMaterialMode: "text", isAliyunMultimodal: false, isAliyunHappyHorse: false, isVeoFramePair: false, isVeoReference: false, isOmniReference: false, t: (key) => key, ts: (key) => key, setComposerError: (message) => composerErrors.push(message), ...overrides };
     context.videoReferenceBudget ||= { total: 0, limit: undefined };
     execute(`async function validate() { ${prefix}\nreturn true; }`, context);
     assert.equal(await context.validate(), expected ? true : undefined);
-    assert.equal(alerts.length, expected ? 0 : 1);
+    assert.equal(composerErrors.length, 1);
+    assert.equal(composerErrors[0] === "", expected);
   }
 });
 

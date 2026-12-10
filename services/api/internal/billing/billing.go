@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,93 +55,19 @@ func (s *Service) FreezeWithFinalize(ctx context.Context, userID int64, amount f
 			return err
 		}
 	}
-	if amount <= 0 {
-		if finalize == nil {
-			return nil
-		}
-		tx, err := s.db.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		if err = finalize(tx); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-
-	var balance, frozen float64
-	err = tx.QueryRow(ctx,
-		`SELECT compute_balance, frozen_compute FROM wallets WHERE user_id=$1 FOR UPDATE`, userID,
-	).Scan(&balance, &frozen)
-	if err != nil {
-		return err
-	}
-	if err := requireFiniteAmounts(balance, frozen); err != nil {
-		return err
-	}
-	var existingID int64
-	var existingAmount float64
-	existingErr := tx.QueryRow(ctx,
-		`SELECT id, amount FROM balance_freezes
-		 WHERE user_id=$1 AND ref_type=$2 AND ref_id=$3 AND status='frozen'
-		 FOR UPDATE`, userID, refType, refID,
-	).Scan(&existingID, &existingAmount)
-	if existingErr != nil && !errors.Is(existingErr, pgx.ErrNoRows) {
-		return existingErr
-	}
-	if existingErr == nil {
-		if err := requireFiniteAmounts(existingAmount); err != nil {
-			return err
+	if amount > 0 {
+		// ledger_freeze locks the wallet, adjusts an existing hold for the same reference,
+		// and records which credit lots back the reservation.
+		if _, err = tx.Exec(ctx, `SELECT ledger_freeze($1,$2,$3,$4)`, userID, amount, refType, refID); err != nil {
+			return mapLedgerError(err)
 		}
-		delta := math.Round((amount-existingAmount)*1_000_000) / 1_000_000
-		available := math.Round((balance-frozen)*1_000_000) / 1_000_000
-		if err := requireFiniteAmounts(delta, available); err != nil {
-			return err
-		}
-		if delta > 0 && available < delta {
-			return ErrInsufficientBalance
-		}
-		if delta != 0 {
-			if _, err = tx.Exec(ctx,
-				`UPDATE wallets SET frozen_compute=GREATEST(frozen_compute+$1,0), updated_at=now() WHERE user_id=$2`,
-				delta, userID); err != nil {
-				return err
-			}
-			if _, err = tx.Exec(ctx, `UPDATE balance_freezes SET amount=$1 WHERE id=$2`, amount, existingID); err != nil {
-				return err
-			}
-		}
-		if finalize != nil {
-			if err = finalize(tx); err != nil {
-				return err
-			}
-		}
-		return tx.Commit(ctx)
-	}
-	available := math.Round((balance-frozen)*1_000_000) / 1_000_000
-	if err := requireFiniteAmounts(available); err != nil {
-		return err
-	}
-	if available < amount {
-		return ErrInsufficientBalance
-	}
-	_, err = tx.Exec(ctx,
-		`UPDATE wallets SET frozen_compute = frozen_compute + $1, updated_at=now() WHERE user_id=$2`,
-		amount, userID)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`INSERT INTO balance_freezes (user_id, amount, ref_type, ref_id, status) VALUES ($1,$2,$3,$4,'frozen')`,
-		userID, amount, refType, refID)
-	if err != nil {
-		return err
+	} else if finalize == nil {
+		return nil
 	}
 	if finalize != nil {
 		if err = finalize(tx); err != nil {
@@ -167,76 +94,33 @@ func (s *Service) ChargeWithFinalize(ctx context.Context, userID int64, freezeAm
 		return err
 	}
 	defer tx.Rollback(ctx)
-
-	var balance, frozen float64
-	err = tx.QueryRow(ctx,
-		`SELECT compute_balance, frozen_compute FROM wallets WHERE user_id=$1 FOR UPDATE`, userID,
-	).Scan(&balance, &frozen)
-	if err != nil {
-		return err
+	_ = freezeAmount // The database lock is authoritative; callers may hold a stale estimate.
+	// ledger_settle charges the actual amount against the locked lots, returns any surplus
+	// (last-used lot first), takes any overage from other lots or records it as debt,
+	// and writes the usage transaction. It returns the amount that was locked.
+	var lockedAmount float64
+	if err = tx.QueryRow(ctx, `SELECT ledger_settle($1,$2,$3,$4,$5,$6)::float8`,
+		userID, actualAmount, refType, refID, txType, remark).Scan(&lockedAmount); err != nil {
+		return mapLedgerError(err)
 	}
-	lockedAmount, err := sumLockedFreezes(ctx, tx, userID, refType, refID)
-	if err != nil {
-		return err
-	}
-	if lockedAmount <= 0 {
-		if actualAmount > 0 {
-			if finalize != nil {
-				return ErrFreezeNotFound
-			}
-			var alreadyCharged bool
-			if err = tx.QueryRow(ctx, `
-				SELECT EXISTS(SELECT 1 FROM wallet_transactions
-				WHERE user_id=$1 AND direction='out' AND ref_type=$2 AND ref_id=$3)`,
-				userID, refType, refID).Scan(&alreadyCharged); err != nil {
-				return err
-			}
-			if !alreadyCharged {
-				return ErrFreezeNotFound
-			}
-		}
+	if lockedAmount <= 0 && actualAmount > 0 {
 		if finalize != nil {
-			if err = finalize(tx); err != nil {
-				return err
-			}
-			return tx.Commit(ctx)
+			return ErrFreezeNotFound
+		}
+		var alreadyCharged bool
+		if err = tx.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM wallet_transactions
+			WHERE user_id=$1 AND direction='out' AND ref_type=$2 AND ref_id=$3)`,
+			userID, refType, refID).Scan(&alreadyCharged); err != nil {
+			return err
+		}
+		if !alreadyCharged {
+			return ErrFreezeNotFound
 		}
 		return nil
 	}
-	_ = freezeAmount // The database lock is authoritative; callers may hold a stale estimate.
-
-	charge := actualAmount
-	if charge < 0 {
-		charge = 0
-	}
-
-	newBalance, newFrozen := settlementWalletValues(balance, frozen, lockedAmount, charge)
-	if err := requireFiniteAmounts(newBalance, newFrozen); err != nil {
-		return err
-	}
-
-	_, err = tx.Exec(ctx,
-		`UPDATE wallets SET compute_balance=$1, frozen_compute=$2, updated_at=now() WHERE user_id=$3`,
-		newBalance, newFrozen, userID)
-	if err != nil {
-		return err
-	}
-
-	_, err = tx.Exec(ctx,
-		`UPDATE balance_freezes SET status='charged', released_at=now() WHERE user_id=$1 AND ref_type=$2 AND ref_id=$3 AND status='frozen'`,
-		userID, refType, refID)
-	if err != nil {
-		return err
-	}
-
-	if charge > 0 {
-		_, err = tx.Exec(ctx,
-			`INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-			 VALUES ($1,$2,'out',$3,$4,$5,$6,$7)`,
-			userID, txType, charge, newBalance, refType, refID, remark)
-		if err != nil {
-			return err
-		}
+	if lockedAmount <= 0 && finalize == nil {
+		return nil
 	}
 	if finalize != nil {
 		if err = finalize(tx); err != nil {
@@ -267,36 +151,13 @@ func (s *Service) UnfreezeWithFinalize(ctx context.Context, userID int64, amount
 		return err
 	}
 	defer tx.Rollback(ctx)
-
-	if _, err = tx.Exec(ctx, `SELECT 1 FROM wallets WHERE user_id=$1 FOR UPDATE`, userID); err != nil {
-		return err
-	}
-	lockedAmount, err := sumLockedFreezes(ctx, tx, userID, refType, refID)
-	if err != nil {
-		return err
-	}
-	if lockedAmount <= 0 {
-		if finalize != nil {
-			if err = finalize(tx); err != nil {
-				return err
-			}
-			return tx.Commit(ctx)
-		}
-		return nil
-	}
 	_ = amount // Always release the complete active reservation for this reference.
-
-	_, err = tx.Exec(ctx,
-		`UPDATE wallets SET frozen_compute = GREATEST(frozen_compute - $1, 0), updated_at=now() WHERE user_id=$2`,
-		lockedAmount, userID)
-	if err != nil {
-		return err
+	var released float64
+	if err = tx.QueryRow(ctx, `SELECT ledger_release($1,$2,$3)::float8`, userID, refType, refID).Scan(&released); err != nil {
+		return mapLedgerError(err)
 	}
-	_, err = tx.Exec(ctx,
-		`UPDATE balance_freezes SET status='released', released_at=now() WHERE user_id=$1 AND ref_type=$2 AND ref_id=$3 AND status='frozen'`,
-		userID, refType, refID)
-	if err != nil {
-		return err
+	if released <= 0 && finalize == nil {
+		return nil
 	}
 	if finalize != nil {
 		if err = finalize(tx); err != nil {
@@ -330,72 +191,53 @@ func sumLockedFreezes(ctx context.Context, tx pgx.Tx, userID int64, refType, ref
 	return total, rows.Err()
 }
 
+// Credit adds compute credits as a new lot. The lot source and default expiry are derived
+// from the transaction type (see CreditSourceForTxType and the credit_lot_expiry_days config).
 func (s *Service) Credit(ctx context.Context, userID int64, amount float64, txType, refType, refID, remark string) error {
 	return s.CreditWithFinalize(ctx, userID, amount, txType, refType, refID, remark, nil)
 }
 
 func (s *Service) CreditWithFinalize(ctx context.Context, userID int64, amount float64, txType, refType, refID, remark string, finalize func(pgx.Tx) error) error {
-	if err := requireFiniteAmounts(amount); err != nil {
-		return err
+	_, err := s.GrantWithFinalize(ctx, GrantInput{
+		UserID:  userID,
+		Amount:  amount,
+		Source:  CreditSourceForTxType(txType),
+		TxType:  txType,
+		RefType: refType,
+		RefID:   refID,
+		Remark:  remark,
+	}, finalize)
+	return err
+}
+
+// Grant adds a credit lot. When ExpiresAt is nil and UseDefaultExpiry is true, the
+// configured default for the source applies. A non-empty GrantKey makes the grant idempotent.
+func (s *Service) Grant(ctx context.Context, input GrantInput) (GrantResult, error) {
+	return s.GrantWithFinalize(ctx, input, nil)
+}
+
+func (s *Service) GrantWithFinalize(ctx context.Context, input GrantInput, finalize func(pgx.Tx) error) (GrantResult, error) {
+	if err := requireFiniteAmounts(input.Amount); err != nil {
+		return GrantResult{}, err
 	}
-	if amount <= 0 {
-		return errors.New("credit amount must be positive")
+	if input.Amount <= 0 {
+		return GrantResult{}, errors.New("credit amount must be positive")
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return err
+		return GrantResult{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	var balance float64
-	err = tx.QueryRow(ctx,
-		`SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, userID,
-	).Scan(&balance)
+	result, err := GrantTx(ctx, tx, input)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			_, err = tx.Exec(ctx, `INSERT INTO wallets (user_id, compute_balance) VALUES ($1, $2)`, userID, amount)
-			if err != nil {
-				return err
-			}
-			_, err = tx.Exec(ctx,
-				`INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-				 VALUES ($1,$2,'in',$3,$3,$4,$5,$6)`,
-				userID, txType, amount, refType, refID, remark)
-			if err != nil {
-				return err
-			}
-			if finalize != nil {
-				if err = finalize(tx); err != nil {
-					return err
-				}
-			}
-			return tx.Commit(ctx)
-		}
-		return err
-	}
-
-	newBalance := balance + amount
-	if err := requireFiniteAmounts(newBalance); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, userID)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		 VALUES ($1,$2,'in',$3,$4,$5,$6,$7)`,
-		userID, txType, amount, newBalance, refType, refID, remark)
-	if err != nil {
-		return err
+		return GrantResult{}, err
 	}
 	if finalize != nil {
 		if err = finalize(tx); err != nil {
-			return err
+			return GrantResult{}, err
 		}
 	}
-	return tx.Commit(ctx)
+	return result, tx.Commit(ctx)
 }
 
 func (s *Service) CreditCash(ctx context.Context, userID int64, amount float64, txType, refType, refID, remark string) error {
@@ -558,20 +400,10 @@ func (s *Service) AwardReferralOnRecharge(ctx context.Context, referredID int64,
 			return err
 		}
 	} else {
-		if err = tx.QueryRow(ctx, `SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, referrerID).Scan(&balance); err != nil {
-			return err
-		}
-		newBalance := balance + amount
-		if err := requireFiniteAmounts(newBalance); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, referrerID); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx,
-			`INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-			 VALUES ($1,'referral_reward','in',$2,$3,$4,$5,'推荐奖励')`,
-			referrerID, amount, newBalance, triggerType, triggerID); err != nil {
+		if _, err = GrantTx(ctx, tx, GrantInput{
+			UserID: referrerID, Amount: amount, Source: SourceReferral,
+			TxType: "referral_reward", RefType: triggerType, RefID: triggerID, Remark: "推荐奖励",
+		}); err != nil {
 			return err
 		}
 		account = "compute"
@@ -646,6 +478,10 @@ func (s *Service) ReconcileReferralRewards(ctx context.Context, limit int) (int,
 	return processed, nil
 }
 
+// CountLedgerMismatches counts users whose ledger does not add up: the wallet balance
+// differs from the last transaction, the cash balance differs from the last cash
+// transaction, or the wallet totals differ from the credit lots (balance = Σ remaining +
+// frozen, frozen = Σ frozen = Σ active reservations).
 func (s *Service) CountLedgerMismatches(ctx context.Context) (int, error) {
 	var count int
 	err := s.db.QueryRow(ctx, `
@@ -665,44 +501,54 @@ func (s *Service) CountLedgerMismatches(ctx context.Context) (int, error) {
 		    WHERE ct.user_id=w.user_id ORDER BY ct.id DESC LIMIT 1
 		  ) latest ON true
 		  WHERE ABS(w.cash_balance-latest.balance_after) > 0.01
+		  UNION
+		  SELECT w.user_id
+		  FROM wallets w
+		  LEFT JOIN (
+		    SELECT user_id, SUM(remaining+frozen) AS total, SUM(frozen) AS frozen
+		    FROM credit_lots GROUP BY user_id
+		  ) l ON l.user_id=w.user_id
+		  LEFT JOIN (
+		    SELECT user_id, SUM(amount) AS frozen FROM balance_freezes WHERE status='frozen' GROUP BY user_id
+		  ) f ON f.user_id=w.user_id
+		  WHERE ABS(COALESCE(w.compute_balance,0)-COALESCE(l.total,0)) > 0.000001
+		     OR ABS(COALESCE(w.frozen_compute,0)-COALESCE(l.frozen,0)) > 0.000001
+		     OR ABS(COALESCE(l.frozen,0)-COALESCE(f.frozen,0)) > 0.000001
 		) mismatches`).Scan(&count)
 	return count, err
 }
 
+// AdjustBalance applies an administrator adjustment. Positive amounts without an expiry go
+// to the general balance lot; negative amounts are charged directly and may create debt.
 func (s *Service) AdjustBalance(ctx context.Context, userID int64, amount float64, remark string) error {
+	return s.AdjustBalanceWithExpiry(ctx, userID, amount, remark, nil)
+}
+
+// AdjustBalanceWithExpiry is AdjustBalance with an optional expiry for positive amounts.
+func (s *Service) AdjustBalanceWithExpiry(ctx context.Context, userID int64, amount float64, remark string, expiresAt *time.Time) error {
 	if err := requireFiniteAmounts(amount); err != nil {
 		return err
 	}
 	if amount == 0 {
 		return errors.New("adjustment amount must not be zero")
 	}
-	if amount >= 0 {
-		return s.Credit(ctx, userID, amount, "admin_adjust", "admin", fmt.Sprintf("%d", userID), remark)
+	ref := fmt.Sprintf("%d", userID)
+	if amount > 0 {
+		if expiresAt != nil && !expiresAt.After(time.Now()) {
+			return errors.New("expiry must be in the future")
+		}
+		_, err := s.Grant(ctx, GrantInput{
+			UserID: userID, Amount: amount, Source: SourceAdmin, ExpiresAt: expiresAt, NoExpiry: expiresAt == nil,
+			TxType: "admin_adjust", RefType: "admin", RefID: ref, Remark: remark,
+		})
+		return err
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var balance float64
-	err = tx.QueryRow(ctx, `SELECT compute_balance FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance)
-	if err != nil {
-		return err
-	}
-	deduct := -amount
-	newBalance := balance - deduct
-	if err := requireFiniteAmounts(newBalance); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, newBalance, userID)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		 VALUES ($1,'admin_adjust','out',$2,$3,'admin',$4,$5)`,
-		userID, deduct, newBalance, fmt.Sprintf("%d", userID), remark)
-	if err != nil {
+	if _, err = DebitTx(ctx, tx, userID, -amount, true, "admin_adjust", "admin", ref, remark); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

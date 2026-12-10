@@ -205,6 +205,12 @@ func main() {
 		return processComposeTask(ctx, pool, payload)
 	})
 
+	stopPeriodic, err := registerPeriodicJobs(mux, redisOpt, pool)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stopPeriodic()
+
 	log.Println("StarAI Worker started")
 	if err := srv.Run(mux); err != nil {
 		log.Fatal(err)
@@ -4137,45 +4143,15 @@ func chargeBillingWithFinalize(ctx context.Context, pool *pgxpool.Pool, userID i
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var balance, frozen float64
-	if err = tx.QueryRow(ctx, `SELECT compute_balance, frozen_compute FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance, &frozen); err != nil {
-		return err
-	}
-	if !finiteWorkerMoney(balance, frozen) {
-		return fmt.Errorf("wallet balances must be finite")
-	}
-	lockedAmount, err := lockedFreezeAmount(ctx, tx, userID, refType, refID)
-	if err != nil {
+	_ = freezeAmount
+	// ledger_settle (shared with the API) charges the locked credit lots, returns any
+	// surplus and writes the usage transaction; it returns the amount that was locked.
+	var lockedAmount float64
+	if err = tx.QueryRow(ctx, `SELECT ledger_settle($1,$2,$3,$4,$5,$6)::float8`, userID, actualAmount, refType, refID, txType, remark).Scan(&lockedAmount); err != nil {
 		return err
 	}
 	if lockedAmount <= 0 && actualAmount > 0 {
 		return fmt.Errorf("active billing reservation not found for %s/%s", refType, refID)
-	}
-	if lockedAmount > 0 {
-		_ = freezeAmount
-		charge := actualAmount
-		if charge < 0 {
-			charge = 0
-		}
-		newBalance := balance - charge
-		newFrozen := frozen - lockedAmount
-		if !finiteWorkerMoney(newBalance, newFrozen) {
-			return fmt.Errorf("billing balance overflow")
-		}
-		if newFrozen < 0 {
-			newFrozen = 0
-		}
-		if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, frozen_compute=$2, updated_at=now() WHERE user_id=$3`, newBalance, newFrozen, userID); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, `UPDATE balance_freezes SET status='charged', released_at=now() WHERE user_id=$1 AND ref_type=$2 AND ref_id=$3 AND status='frozen'`, userID, refType, refID); err != nil {
-			return err
-		}
-		if charge > 0 {
-			if _, err = tx.Exec(ctx, `INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark) VALUES ($1,$2,'out',$3,$4,$5,$6,$7)`, userID, txType, charge, newBalance, refType, refID, remark); err != nil {
-				return err
-			}
-		}
 	}
 	if finalize != nil {
 		if err = finalize(tx); err != nil {
@@ -4191,21 +4167,9 @@ func unfreezeBillingWithFinalize(ctx context.Context, pool *pgxpool.Pool, userID
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SELECT 1 FROM wallets WHERE user_id=$1 FOR UPDATE`, userID); err != nil {
+	_ = amount
+	if _, err = tx.Exec(ctx, `SELECT ledger_release($1,$2,$3)`, userID, refType, refID); err != nil {
 		return err
-	}
-	lockedAmount, err := lockedFreezeAmount(ctx, tx, userID, refType, refID)
-	if err != nil {
-		return err
-	}
-	if lockedAmount > 0 {
-		_ = amount
-		if _, err = tx.Exec(ctx, `UPDATE wallets SET frozen_compute = GREATEST(frozen_compute - $1, 0), updated_at=now() WHERE user_id=$2`, lockedAmount, userID); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, `UPDATE balance_freezes SET status='released', released_at=now() WHERE user_id=$1 AND ref_type=$2 AND ref_id=$3 AND status='frozen'`, userID, refType, refID); err != nil {
-			return err
-		}
 	}
 	if finalize != nil {
 		if err = finalize(tx); err != nil {

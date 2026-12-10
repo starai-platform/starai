@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,30 @@ func productTestDatabase(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	installLedgerFunctions(t, pool)
 	return pool
+}
+
+// installLedgerFunctions creates the credit ledger functions inside the isolated schema;
+// the copied tables already exist, so only the functions and fixtures are added.
+func installLedgerFunctions(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "infra", "migrations", "156_credit_lots.up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(context.Background(), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// adoptLegacyWallets folds wallets and reservations inserted directly by a fixture into
+// the credit lots used by the ledger functions.
+func adoptLegacyWallets(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `SELECT ledger_adopt_legacy(user_id) FROM wallets`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestProductWorkflowEndToEnd(t *testing.T) {
@@ -182,6 +206,7 @@ func TestProductWorkflowEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	adoptLegacyWallets(t, pool)
 	p := WorkflowTaskPayload{ProjectID: id, UserID: 99}
 	if err = processProductWorkflow(ctx, pool, server.URL, "", p, "product-test", 20, inputs, runtime); err != nil {
 		t.Fatal(err)
@@ -262,6 +287,7 @@ func TestProductWorkflowEndToEnd(t *testing.T) {
 	if _, err = pool.Exec(ctx, `INSERT INTO wallets(user_id,compute_balance,frozen_compute) VALUES(100,100,20); INSERT INTO balance_freezes(user_id,amount,ref_type,ref_id,status) VALUES(100,20,'workflow','product-auto','frozen')`); err != nil {
 		t.Fatal(err)
 	}
+	adoptLegacyWallets(t, pool)
 	autoPayload := WorkflowTaskPayload{ProjectID: autoID, UserID: 100}
 	if err = processProductWorkflow(ctx, pool, server.URL, "", autoPayload, "product-auto", 20, autoInputs, runtime); err != nil {
 		t.Fatal(err)
@@ -301,6 +327,7 @@ func TestProductWorkflowEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	adoptLegacyWallets(t, pool)
 	if err = processProductWorkflow(ctx, pool, server.URL, "", WorkflowTaskPayload{ProjectID: limitedID, UserID: 99}, "product-limited", 2, inputs, runtime); err != nil {
 		t.Fatal(err)
 	}
@@ -366,6 +393,7 @@ func TestProductActualUsageOnFailureAndCancel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		adoptLegacyWallets(t, pool)
 		_, err = pool.Exec(ctx, `INSERT INTO workflow_node_runs(project_id,node_id,name,type,status,cost) VALUES($1,'review','review','llm','succeeded',8)`, id)
 		if err != nil {
 			t.Fatal(err)

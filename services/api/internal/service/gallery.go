@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/starai/api/internal/billing"
 	"github.com/starai/api/internal/util"
 )
 
@@ -343,8 +344,7 @@ func (s *GalleryService) chargePaidClone(ctx context.Context, userID int64, amou
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	var balance, frozen float64
-	if err = tx.QueryRow(ctx, `SELECT compute_balance, frozen_compute FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance, &frozen); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT ledger_lock_wallet($1)`, userID); err != nil {
 		return false, err
 	}
 	var purchased bool
@@ -357,18 +357,11 @@ func (s *GalleryService) chargePaidClone(ctx context.Context, userID int64, amou
 		}
 		return false, nil
 	}
-	if balance-frozen < amount {
-		return false, errors.New("账户余额不足")
-	}
-	nextBalance := balance - amount
-	if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, updated_at=now() WHERE user_id=$2`, nextBalance, userID); err != nil {
-		return false, err
-	}
-	var transactionID int64
-	if err = tx.QueryRow(ctx, `
-		INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark)
-		VALUES ($1,'gallery_paid_clone','out',$2,$3,'gallery',$4,'灵感广场付费同款') RETURNING id`,
-		userID, amount, nextBalance, publicID).Scan(&transactionID); err != nil {
+	transactionID, err := billing.DebitTx(ctx, tx, userID, amount, false, "gallery_paid_clone", "gallery", publicID, "灵感广场付费同款")
+	if err != nil {
+		if errors.Is(err, billing.ErrInsufficientBalance) {
+			return false, errors.New("账户余额不足")
+		}
 		return false, err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO gallery_purchases (user_id, gallery_public_id, amount, wallet_transaction_id) VALUES ($1,$2,$3,$4)`, userID, publicID, amount, transactionID); err != nil {

@@ -3037,38 +3037,13 @@ func chargeStepBilling(ctx context.Context, pool *pgxpool.Pool, userID, projectI
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var balance, frozen float64
-	if err = tx.QueryRow(ctx, `SELECT compute_balance, frozen_compute FROM wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&balance, &frozen); err != nil {
+	// ledger_charge_from_freeze consumes up to the locked amount from the reservation's
+	// credit lots, shrinks the hold, and writes the usage transaction.
+	if err = tx.QueryRow(ctx, `SELECT ledger_charge_from_freeze($1,$2,'workflow',$3,'workflow_usage','工作流分段扣费')::float8`, userID, charge, publicID).Scan(&charge); err != nil {
 		return err
 	}
-	locked, err := lockedFreezeAmount(ctx, tx, userID, "workflow", publicID)
-	if err != nil {
-		return err
-	}
-	if locked <= 0 {
+	if charge <= 0 {
 		return nil
-	}
-	if charge > locked {
-		charge = locked
-	}
-	newBalance := balance - charge
-	newFrozen := frozen - charge
-	if newFrozen < 0 {
-		newFrozen = 0
-	}
-	if _, err = tx.Exec(ctx, `UPDATE wallets SET compute_balance=$1, frozen_compute=$2, updated_at=now() WHERE user_id=$3`, newBalance, newFrozen, userID); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `
-		UPDATE balance_freezes
-		SET amount=GREATEST(amount-$1,0),
-		    status=CASE WHEN amount <= $1 THEN 'charged' ELSE status END,
-		    released_at=CASE WHEN amount <= $1 THEN now() ELSE released_at END
-		WHERE user_id=$2 AND ref_type='workflow' AND ref_id=$3 AND status='frozen'`, charge, userID, publicID); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO wallet_transactions (user_id, type, direction, amount, balance_after, ref_type, ref_id, remark) VALUES ($1,'workflow_usage','out',$2,$3,'workflow',$4,'工作流分段扣费')`, userID, charge, newBalance, publicID); err != nil {
-		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE workflow_projects SET actual_cost=actual_cost+$1, updated_at=now() WHERE id=$2`, charge, projectID); err != nil {
 		return err

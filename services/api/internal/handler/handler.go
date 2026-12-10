@@ -63,6 +63,7 @@ type Handler struct {
 	emailOTP      *service.EmailOTPService
 	contentI18n   *service.ContentI18nService
 	canvases      *service.CanvasService
+	subscriptions *service.SubscriptionService
 	i18nBackfill  atomic.Bool
 	i18nUIWrite   sync.Mutex
 	documentCache documentTextCache
@@ -71,12 +72,13 @@ type Handler struct {
 func New(cfg *config.Config, auth *service.AuthService, wallet *service.WalletService, models *service.ModelService,
 	chat *service.ChatService, tasks *service.TaskService, works *service.WorksService, admin *service.AdminService,
 	billing *billing.Service, payment *service.PaymentService, ops *service.OpsService, gallery *service.GalleryService,
-	agents *service.AgentService, cacheClient *cache.Client, storageClient storage.Store, homeSvc *service.HomeService, presetSvc *service.PresetService, assetSvc *service.AssetService, roleTplSvc *service.RoleTemplateService, oauthSvc *service.OAuthService, captchaSvc *service.CaptchaService, emailOTPSvc *service.EmailOTPService, contentI18nSvc *service.ContentI18nService, canvasSvc *service.CanvasService) *Handler {
+	agents *service.AgentService, cacheClient *cache.Client, storageClient storage.Store, homeSvc *service.HomeService, presetSvc *service.PresetService, assetSvc *service.AssetService, roleTplSvc *service.RoleTemplateService, oauthSvc *service.OAuthService, captchaSvc *service.CaptchaService, emailOTPSvc *service.EmailOTPService, contentI18nSvc *service.ContentI18nService, canvasSvc *service.CanvasService, subscriptionSvc *service.SubscriptionService) *Handler {
 	return &Handler{
 		cfg: cfg, auth: auth, wallet: wallet, models: models, chat: chat, runtime: chat.RuntimeClient(),
 		tasks: tasks, works: works, admin: admin, billing: billing, payment: payment, ops: ops, gallery: gallery, agents: agents,
 		cache: cacheClient, storage: storageClient, home: homeSvc, presets: presetSvc, assets: assetSvc, roleTpl: roleTplSvc,
 		oauth: oauthSvc, captcha: captchaSvc, emailOTP: emailOTPSvc, contentI18n: contentI18nSvc, canvases: canvasSvc,
+		subscriptions: subscriptionSvc,
 	}
 }
 
@@ -123,6 +125,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 		api.GET("/system-configs/public", h.GetPublicSystemConfigs)
 		api.GET("/ui-translations", h.GetUITranslations)
 		api.GET("/payment/config", h.PaymentConfig)
+		api.GET("/subscription-plans", h.ListSubscriptionPlans)
 		api.POST("/payment/webhooks/generic", middleware.RateLimit(h.cache, "payment-webhook", 120, time.Minute, middleware.ClientIPIdentity), h.GenericPaymentWebhook)
 		api.POST("/payment/webhooks/stripe", middleware.RateLimit(h.cache, "stripe-webhook", 240, time.Minute, middleware.ClientIPIdentity), h.StripePaymentWebhook)
 		api.POST("/payment/webhooks/paypal", middleware.RateLimit(h.cache, "paypal-webhook", 240, time.Minute, middleware.ClientIPIdentity), h.PayPalPaymentWebhook)
@@ -167,6 +170,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.POST("/me/change-password", h.ChangePassword)
 			auth.POST("/auth/set-password", h.SetInitialPassword)
 			auth.GET("/wallet", h.GetWallet)
+			auth.GET("/wallet/credits", h.GetWalletCredits)
 			auth.GET("/wallet/transactions", h.ListTransactions)
 			auth.GET("/wallet/cash-transactions", h.ListCashTransactions)
 			auth.GET("/wallet/withdrawals", h.ListWithdrawals)
@@ -176,6 +180,9 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.GET("/recharge/records", h.ListRechargeRecords)
 			auth.POST("/recharge/card", h.RedeemCard)
 			auth.POST("/payment/orders", h.CreatePaymentOrder)
+			auth.GET("/subscriptions/me", h.GetMySubscription)
+			auth.POST("/subscriptions/orders", h.CreateSubscriptionOrder)
+			auth.POST("/subscriptions/upgrade-orders", h.CreateSubscriptionUpgradeOrder)
 			auth.GET("/payment/orders/:order_no", h.GetPaymentOrder)
 			auth.POST("/chat/conversations", h.CreateConversation)
 			auth.GET("/chat/conversations", h.ListConversations)
@@ -265,6 +272,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.PATCH("/users/:id/status", h.AdminSetUserStatus)
 			adm.GET("/users/:id/transactions", h.AdminListUserTransactions)
 			adm.GET("/users/:id/freezes", h.AdminListUserFreezes)
+			adm.GET("/users/:id/credit-lots", h.AdminListUserCreditLots)
 			adm.GET("/users/:id/works", h.AdminListUserWorks)
 			adm.GET("/users/:id/detail", h.AdminGetUserDetail)
 			adm.PATCH("/users/:id", superAdminOnly, h.AdminUpdateUser)
@@ -318,6 +326,10 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.GET("/works", h.AdminListWorks)
 			adm.GET("/orders", h.AdminListOrders)
 			adm.GET("/payment-packages", h.AdminListPaymentPackages)
+			adm.GET("/subscription-plans", h.AdminListSubscriptionPlans)
+			adm.POST("/subscription-plans", superAdminOnly, h.AdminUpsertSubscriptionPlan)
+			adm.GET("/subscriptions", h.AdminListSubscriptions)
+			adm.GET("/subscriptions/:id", h.AdminGetSubscription)
 			adm.POST("/payment-packages", superAdminOnly, h.AdminCreatePaymentPackage)
 			adm.PATCH("/payment-packages/:id", superAdminOnly, h.AdminUpdatePaymentPackage)
 			adm.DELETE("/payment-packages/:id", superAdminOnly, h.AdminDeletePaymentPackage)
@@ -940,6 +952,17 @@ func (h *Handler) GetWallet(c *gin.Context) {
 	util.OK(c, w)
 }
 
+// GetWalletCredits returns the user's usable credits grouped by source, the soonest
+// expiry and any outstanding debt.
+func (h *Handler) GetWalletCredits(c *gin.Context) {
+	summary, err := h.billing.Summary(c.Request.Context(), c.GetInt64("user_id"))
+	if err != nil {
+		util.InternalError(c, err.Error())
+		return
+	}
+	util.OK(c, summary)
+}
+
 func (h *Handler) ListTransactions(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
@@ -1201,7 +1224,13 @@ func readPaymentWebhookBody(c *gin.Context, maxBytes int64) ([]byte, bool) {
 }
 
 func (h *Handler) notifyPaymentCompletion(c *gin.Context, result *service.PaymentCompletion) {
-	if result != nil && !result.AlreadyPaid {
+	if result == nil || result.AlreadyPaid {
+		return
+	}
+	switch result.OrderType {
+	case service.OrderTypePlan, service.OrderTypePlanUpgrade:
+		h.notifyPlanOrder(c, result.UserID, result.OrderType, result.PlanName)
+	default:
 		_ = h.ops.CreateNotification(c.Request.Context(), result.UserID, "充值成功",
 			fmt.Sprintf("在线充值到账 %.2f 算力", result.ComputeCredited), "wallet")
 	}
@@ -5828,9 +5857,21 @@ func (h *Handler) AdminAdjustBalance(c *gin.Context) {
 		Amount  float64 `json:"amount"`
 		Remark  string  `json:"remark"`
 		Account string  `json:"account"`
+		// ExpiresAt optionally limits credited compute to a date (RFC 3339 or YYYY-MM-DD,
+		// end of that day UTC). Without it, credited compute never expires.
+		ExpiresAt string `json:"expires_at"`
 	}
 	c.ShouldBindJSON(&req)
-	if err := h.admin.AdjustAccountBalance(c.Request.Context(), id, req.Account, req.Amount, req.Remark); err != nil {
+	var expiresAt *time.Time
+	if raw := strings.TrimSpace(req.ExpiresAt); raw != "" {
+		parsed, err := parseCreditExpiry(raw)
+		if err != nil {
+			util.BadRequest(c, "有效期格式错误")
+			return
+		}
+		expiresAt = &parsed
+	}
+	if err := h.admin.AdjustAccountBalanceWithExpiry(c.Request.Context(), id, req.Account, req.Amount, req.Remark, expiresAt); err != nil {
 		util.InternalError(c, err.Error())
 		return
 	}
@@ -5840,6 +5881,29 @@ func (h *Handler) AdminAdjustBalance(c *gin.Context) {
 	}
 	h.admin.LogOperation(c.Request.Context(), c.GetInt64("admin_id"), "adjust_balance", "user", fmt.Sprintf("%d", id), map[string]interface{}{"amount": req.Amount, "account": account})
 	util.OK(c, nil)
+}
+
+// parseCreditExpiry accepts RFC 3339 or a plain date, which means the end of that day (UTC).
+func parseCreditExpiry(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+	day, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return day.Add(24*time.Hour - time.Second), nil
+}
+
+// AdminListUserCreditLots lists all of a user's credit lots, including closed ones.
+func (h *Handler) AdminListUserCreditLots(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	lots, err := h.billing.ListLots(c.Request.Context(), id, true)
+	if err != nil {
+		util.InternalError(c, err.Error())
+		return
+	}
+	util.OK(c, map[string]interface{}{"items": lots})
 }
 
 func (h *Handler) AdminSetUserStatus(c *gin.Context) {

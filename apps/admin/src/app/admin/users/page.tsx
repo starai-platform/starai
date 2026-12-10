@@ -161,6 +161,7 @@ export default function UsersPage() {
   const [adjustUser, setAdjustUser] = useState<UserItem | null>(null);
   const [adjustAccount, setAdjustAccount] = useState<"compute" | "cash">("compute");
   const [amount, setAmount] = useState("");
+  const [adjustExpiry, setAdjustExpiry] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const loadVersion = useRef(0);
@@ -214,10 +215,17 @@ export default function UsersPage() {
     if (!adjustUser || !amount) return;
     await adminApi(`/users/${adjustUser.id}/adjust-balance`, {
       method: "POST",
-      body: JSON.stringify({ account: adjustAccount, amount: Number(amount), remark: "管理员调整" }),
+      body: JSON.stringify({
+        account: adjustAccount,
+        amount: Number(amount),
+        remark: "管理员调整",
+        // End of the chosen day in the admin's own timezone, sent as an exact timestamp.
+        ...(adjustAccount === "compute" && Number(amount) > 0 && adjustExpiry ? { expires_at: new Date(`${adjustExpiry}T23:59:59`).toISOString() } : {}),
+      }),
     });
     setAdjustUser(null);
     setAmount("");
+    setAdjustExpiry("");
     load();
   };
 
@@ -325,7 +333,13 @@ export default function UsersPage() {
               <option value="compute">算力余额</option>
               <option value="cash">现金余额</option>
             </select>
-            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="正数增加，负数扣除" className="mb-4 w-full rounded-xl border px-3 py-2 text-sm" />
+            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="正数增加，负数扣除" className="mb-3 w-full rounded-xl border px-3 py-2 text-sm" />
+            {adjustAccount === "compute" && Number(amount) > 0 && (
+              <label className="mb-4 block text-xs text-gray-500">
+                有效期至（可选，留空表示永不过期）
+                <input type="date" value={adjustExpiry} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setAdjustExpiry(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm text-gray-900" />
+              </label>
+            )}
             <div className="flex gap-2">
               <button onClick={handleAdjust} className="flex-1 rounded-xl bg-primary py-2 text-sm font-semibold text-dark">确认</button>
               <button onClick={() => setAdjustUser(null)} className="flex-1 rounded-xl border py-2 text-sm">取消</button>
@@ -429,6 +443,8 @@ function UserDetailModal({ detail, levels, users, editOpen, setEditOpen, onClose
               <DetailMetric label="现金余额" value={`¥${fixedNumber(detail.cash_balance)}`} hint="查看全部现金明细" active={detailView === "cash"} onClick={() => setDetailView("cash")} />
               <DetailMetric label="作品数" value={String(Number(detail.works_count) || 0)} hint="查看用户作品记录" active={detailView === "works"} onClick={() => setDetailView("works")} />
             </div>
+
+            <UserCreditLots userID={detail.id} />
 
             <UserDetailRecords userID={detail.id} view={detailView} />
 
@@ -723,6 +739,87 @@ function UserDetailRecords({ userID, view }: { userID: number; view: UserDetailV
         )}
       </div>
       {total > detailPageSize ? <AdminPagination page={page} total={total} pageSize={detailPageSize} onPageChange={setPage} /> : null}
+    </Section>
+  );
+}
+
+interface CreditLotItem {
+  id: number;
+  source: string;
+  amount: number;
+  remaining: number;
+  frozen: number;
+  expires_at: string | null;
+  status: string;
+  created_at: string;
+  closed_at: string | null;
+}
+
+const CREDIT_SOURCE_LABELS: Record<string, string> = {
+  subscription: "订阅",
+  package: "充值包",
+  signup_bonus: "注册赠送",
+  card: "卡密",
+  checkin: "签到",
+  referral: "推荐奖励",
+  admin: "后台赠送",
+  balance: "通用余额",
+};
+
+const CREDIT_STATUS_LABELS: Record<string, string> = { active: "有效", expired: "已过期", voided: "已作废" };
+
+function UserCreditLots({ userID }: { userID: number }) {
+  const [items, setItems] = useState<CreditLotItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    adminApi<{ items: CreditLotItem[] }>(`/users/${userID}/credit-lots`)
+      .then((result) => { if (current) setItems(result.items || []); })
+      .catch(() => { if (current) setItems([]); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [userID]);
+
+  return (
+    <Section title={`算力批次（共 ${items.length} 个）`}>
+      <div className="overflow-hidden rounded-xl border">
+        {loading ? (
+          <div className="px-4 py-8 text-center text-xs text-gray-400">批次加载中...</div>
+        ) : items.length === 0 ? (
+          <div className="px-4 py-8 text-center text-xs text-gray-400">暂无批次</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead className="bg-gray-50 text-xs text-gray-500">
+                <tr>
+                  <th className="px-3 py-2 text-left">来源</th>
+                  <th className="px-3 py-2 text-right">入账</th>
+                  <th className="px-3 py-2 text-right">剩余</th>
+                  <th className="px-3 py-2 text-right">锁定</th>
+                  <th className="px-3 py-2 text-left">到期时间</th>
+                  <th className="px-3 py-2 text-left">状态</th>
+                  <th className="px-3 py-2 text-left">入账时间</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {items.map((lot) => (
+                  <tr key={lot.id}>
+                    <td className="px-3 py-2">{CREDIT_SOURCE_LABELS[lot.source] || lot.source}</td>
+                    <td className="px-3 py-2 text-right">{fixedNumber(lot.amount)}</td>
+                    <td className={`px-3 py-2 text-right ${lot.remaining < 0 ? "text-red-600" : ""}`}>{fixedNumber(lot.remaining)}</td>
+                    <td className="px-3 py-2 text-right">{fixedNumber(lot.frozen)}</td>
+                    <td className="px-3 py-2">{lot.expires_at ? formatAdminTime(lot.expires_at) : "永不过期"}</td>
+                    <td className="px-3 py-2">{CREDIT_STATUS_LABELS[lot.status] || lot.status}</td>
+                    <td className="px-3 py-2">{formatAdminTime(lot.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </Section>
   );
 }

@@ -222,6 +222,7 @@ func TestZexResumedTaskBillingDatabase(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			adoptLegacyWallets(t, pool)
 			p := ImageTaskPayload{TaskNo: taskNo, UserID: userID, ModelID: modelID, ModelCode: taskNo, Input: input}
 			for delivery := 0; delivery < 2; delivery++ {
 				if err = processImageTask(ctx, pool, server.URL, "", p); err != nil {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { adminApi } from "@/lib/api";
+import { UserTierPanel } from "@/components/UserTierPanel";
 import { AdminPagination } from "@/components/AdminPagination";
 
 interface MemberLevel {
@@ -436,6 +437,8 @@ function UserDetailModal({ detail, levels, users, editOpen, setEditOpen, onClose
               <Info label="上级" value={detail.referrer_name || "无"} />
               <Info label="API Key" value={`${detail.active_api_token_count || 0}/${detail.api_token_count || 0} 启用`} />
             </div>
+
+            <UserTierPanel userID={detail.id} />
 
             <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <DetailMetric label="算力余额" value={fixedNumber(detail.compute_balance)} hint="查看全部算力明细" active={detailView === "compute"} onClick={() => setDetailView("compute")} />

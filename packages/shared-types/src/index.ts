@@ -136,6 +136,17 @@ export interface Task {
   actual_cost: number;
   error_code?: string;
   error_message?: string;
+  tier_code?: string;
+  tier_snapshot?: {
+    tier_code?: string;
+    tier_source?: string;
+    plan_name?: string;
+    max_resolution?: string;
+    watermark_required?: boolean;
+    commercial_use?: boolean;
+    max_concurrent_jobs?: number;
+    queue_priority?: string;
+  } | null;
   created_at: string;
   finished_at?: string;
 }

@@ -86,24 +86,32 @@ export function MediaMenuOption({
   children,
   onClick,
   multiline = false,
+  disabled = false,
+  title,
 }: {
   selected: boolean;
   children: ReactNode;
   onClick: () => void;
   multiline?: boolean;
+  disabled?: boolean;
+  title?: string;
 }) {
   return (
     <button
       type="button"
+      aria-disabled={disabled || undefined}
+      title={title}
       onClick={onClick}
       className={`w-full px-3.5 rounded-xl text-left flex justify-between gap-3 text-sm font-semibold ${multiline ? "min-h-14 items-start py-2.5" : "h-10 items-center"} ${
-        selected
+        disabled
+          ? "cursor-not-allowed bg-gray-50 text-gray-400 dark:bg-white/5 dark:text-gray-500"
+          : selected
           ? "bg-primary/10 dark:bg-primary/15 text-gray-900 dark:text-gray-100"
           : "bg-gray-50 hover:bg-gray-100 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-white/10"
       }`}
     >
       <span className="min-w-0 flex-1">{children}</span>
-      {selected && <Check size={16} className={`shrink-0 text-primary ${multiline ? "mt-0.5" : ""}`} />}
+      {selected && !disabled && <Check size={16} className={`shrink-0 text-primary ${multiline ? "mt-0.5" : ""}`} />}
     </button>
   );
 }

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
-import { formatPlanAmount, formatPlanTime, type MyPlanResponse, type PlanGrant, type PlanTerm } from "@/components/subscription/types";
+import { formatPlanAmount, formatPlanTime, type MyEntitlementsResponse, type MyPlanResponse, type PlanGrant, type PlanTerm } from "@/components/subscription/types";
 
 const STATUS_STYLE: Record<string, string> = {
   active: "bg-green-50 text-green-600 dark:bg-green-500/10 dark:text-green-300",
@@ -19,6 +19,7 @@ export default function MyPlanPage() {
   const [processing, setProcessing] = useState(false);
   const [paid, setPaid] = useState(false);
   const [error, setError] = useState("");
+  const [entitlements, setEntitlements] = useState<MyEntitlementsResponse | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -53,6 +54,7 @@ export default function MyPlanPage() {
       else setProcessing(false);
     };
     void load();
+    api<MyEntitlementsResponse>("/api/me/entitlements").then(setEntitlements).catch(() => setEntitlements(null));
     if (orderNo) {
       setProcessing(true);
       void poll();
@@ -90,6 +92,27 @@ export default function MyPlanPage() {
         </div>
       )}
       {error && <div className="mb-4 rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>}
+
+      {entitlements && (
+        <div className="mb-6 rounded-2xl border border-gray-100 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-gray-900" data-testid="tier-current">
+          <div className="text-lg font-semibold text-gray-950 dark:text-gray-100">
+            {td("tier.current", "当前档位：{name}", {
+              name: entitlements.tier_code === "free"
+                ? td("tier.name.free", "免费")
+                : entitlements.tier_code === "recharge"
+                  ? td("tier.name.recharge", "充值用户")
+                  : entitlements.plan_name || entitlements.tier_code,
+            })}
+          </div>
+          <ul className="mt-3 space-y-1.5 text-sm text-gray-600 dark:text-gray-300">
+            <li>{td("tier.plan.maxResolution", "最高分辨率：{resolution}", { resolution: entitlements.entitlements.max_resolution })}</li>
+            <li>{entitlements.entitlements.watermark ? td("tier.freeWatermarkHint", "免费版作品带水印") : td("tier.plan.noWatermark", "无水印下载")}</li>
+            <li>{entitlements.entitlements.commercial_use ? td("tier.badge.commercial", "可商用") : td("tier.badge.nonCommercial", "仅限个人非商业用途")}</li>
+            <li>{td("tier.usage", "进行中 {active}/{max}", { active: entitlements.usage.active_jobs, max: entitlements.usage.max_concurrent_jobs })}</li>
+            <li>{entitlements.entitlements.queue_priority === "high" ? td("tier.plan.priorityHigh", "排队优先级：优先处理") : td("tier.plan.priorityNormal", "排队优先级：普通")}</li>
+          </ul>
+        </div>
+      )}
 
       {loading ? null : !hasPlan ? (
         <div className="mb-6 rounded-2xl border border-dashed border-gray-200 px-6 py-12 text-center dark:border-white/10">

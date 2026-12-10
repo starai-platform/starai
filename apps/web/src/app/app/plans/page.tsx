@@ -128,6 +128,72 @@ export default function PlansPage() {
         </div>
       )}
 
+      {visible.some((plan) => plan.entitlements) && (
+        <div className="mb-5 overflow-x-auto rounded-2xl border border-gray-100 bg-white dark:border-white/10 dark:bg-gray-900" data-testid="plan-compare">
+          <table className="min-w-full text-left text-xs text-gray-600 dark:text-gray-300">
+            <thead className="text-gray-900 dark:text-gray-100">
+              <tr>
+                <th className="px-4 py-3 font-medium">{td("tier.compare.item", "权益")}</th>
+                <th className="px-4 py-3 font-medium">{td("tier.name.free", "免费")}</th>
+                <th className="px-4 py-3 font-medium">{td("tier.name.recharge", "充值用户")}</th>
+                {visible.map((plan) => (
+                  <th key={plan.code} className="px-4 py-3 font-medium">{plan.name}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                {
+                  label: td("tier.compare.resolution", "最高分辨率"),
+                  free: "720p",
+                  recharge: "720p",
+                  value: (plan: SubscriptionPlan) => plan.entitlements?.max_resolution || "—",
+                },
+                {
+                  label: td("tier.compare.watermark", "水印"),
+                  free: td("tier.plan.withWatermark", "作品含水印"),
+                  recharge: td("tier.plan.noWatermark", "无水印下载"),
+                  value: (plan: SubscriptionPlan) => (plan.entitlements?.watermark_required || plan.entitlements?.watermark
+                    ? td("tier.plan.withWatermark", "作品含水印")
+                    : td("tier.plan.noWatermark", "无水印下载")),
+                },
+                {
+                  label: td("tier.compare.commercial", "商用"),
+                  free: td("tier.badge.nonCommercial", "仅限个人非商业用途"),
+                  recharge: td("tier.badge.commercial", "可商用"),
+                  value: (plan: SubscriptionPlan) => (plan.entitlements?.commercial_use
+                    ? td("tier.badge.commercial", "可商用")
+                    : td("tier.badge.nonCommercial", "仅限个人非商业用途")),
+                },
+                {
+                  label: td("tier.compare.concurrency", "同时任务"),
+                  free: "1",
+                  recharge: "1",
+                  value: (plan: SubscriptionPlan) => String(plan.entitlements?.max_concurrent_jobs ?? "—"),
+                },
+                {
+                  label: td("tier.compare.priority", "排队"),
+                  free: td("tier.plan.priorityNormal", "排队优先级：普通"),
+                  recharge: td("tier.plan.priorityNormal", "排队优先级：普通"),
+                  value: (plan: SubscriptionPlan) => (plan.entitlements?.queue_priority === "high"
+                    ? td("tier.plan.priorityHigh", "排队优先级：优先处理")
+                    : td("tier.plan.priorityNormal", "排队优先级：普通")),
+                },
+              ].map((row) => (
+                <tr key={row.label} className="border-t border-gray-100 dark:border-white/10">
+                  <td className="px-4 py-2.5 font-medium text-gray-800 dark:text-gray-200">{row.label}</td>
+                  <td className="px-4 py-2.5">{row.free}</td>
+                  <td className="px-4 py-2.5">{row.recharge}</td>
+                  {visible.map((plan) => (
+                    <td key={plan.code} className="px-4 py-2.5">{row.value(plan)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <div className="flex rounded-full bg-gray-100 p-1 dark:bg-white/10">
           {(["month", "year"] as PlanTerm[]).map((value) => (
@@ -186,6 +252,27 @@ export default function PlansPage() {
                 <div className="mt-4 rounded-xl bg-gray-50 px-3 py-2 text-sm font-medium text-gray-800 dark:bg-white/5 dark:text-gray-200">
                   {td("subscription.monthlyCredits", "每月 {credits} 算力", { credits: formatNumber(plan.monthly_credits) })}
                 </div>
+                {plan.entitlements && (
+                  <ul className="mt-3 space-y-1.5 text-xs text-gray-600 dark:text-gray-300" data-testid="plan-entitlements">
+                    <li>{td("tier.plan.maxResolution", "最高分辨率：{resolution}", { resolution: plan.entitlements.max_resolution })}</li>
+                    <li>
+                      {plan.entitlements.watermark_required || plan.entitlements.watermark
+                        ? td("tier.plan.withWatermark", "作品含水印")
+                        : td("tier.plan.noWatermark", "无水印下载")}
+                    </li>
+                    <li>
+                      {plan.entitlements.commercial_use
+                        ? td("tier.badge.commercial", "可商用")
+                        : td("tier.badge.nonCommercial", "仅限个人非商业用途")}
+                    </li>
+                    <li>{td("tier.plan.concurrency", "同时进行任务数：{count}", { count: plan.entitlements.max_concurrent_jobs })}</li>
+                    <li>
+                      {plan.entitlements.queue_priority === "high"
+                        ? td("tier.plan.priorityHigh", "排队优先级：优先处理")
+                        : td("tier.plan.priorityNormal", "排队优先级：普通")}
+                    </li>
+                  </ul>
+                )}
                 <div className="mt-5 flex-1" />
                 <div className="space-y-2">
                   {!locked && (

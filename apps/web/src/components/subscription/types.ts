@@ -1,5 +1,32 @@
 export type PlanTerm = "month" | "year";
 
+export type TierEntitlements = {
+  max_resolution: "480p" | "720p" | "1080p" | string;
+  watermark?: boolean;
+  watermark_required?: boolean;
+  commercial_use: boolean;
+  max_concurrent_jobs: number;
+  queue_priority: "normal" | "high" | string;
+  allowed_model_codes: string[];
+};
+
+export type MyEntitlementsResponse = {
+  tier_code: string;
+  tier_source: "subscription" | "recharge" | "free" | "admin_override" | "disabled" | string;
+  plan_code?: string;
+  plan_name?: string;
+  entitlements: TierEntitlements;
+  usage: {
+    active_jobs: number;
+    max_concurrent_jobs: number;
+  };
+  override: {
+    tier_code: string;
+    expires_at: string;
+    reason?: string;
+  } | null;
+};
+
 export type SubscriptionPlan = {
   code: string;
   name: string;
@@ -11,6 +38,7 @@ export type SubscriptionPlan = {
   annual_saving_percent: number;
   is_enabled: boolean;
   sort_order: number;
+  entitlements?: TierEntitlements;
 };
 
 export type PurchaseStatus = "active" | "queued" | "ended";

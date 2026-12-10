@@ -15,6 +15,14 @@ type SubscriptionPlan = {
   annual_saving_percent: number;
   is_enabled: boolean;
   sort_order: number;
+  entitlements?: {
+    max_resolution: string;
+    watermark_required: boolean;
+    commercial_use: boolean;
+    max_concurrent_jobs: number;
+    queue_priority: string;
+    allowed_model_codes?: string[];
+  };
 };
 
 type PlanForm = {
@@ -27,9 +35,19 @@ type PlanForm = {
   annual_price: string;
   is_enabled: boolean;
   sort_order: number;
+  max_resolution: string;
+  watermark_required: boolean;
+  commercial_use: boolean;
+  max_concurrent_jobs: string;
+  queue_priority: string;
+  allowed_model_codes: string;
 };
 
-const EMPTY: PlanForm = { code: "", name: "", description: "", tier_rank: 1, monthly_credits: "", monthly_price: "", annual_price: "", is_enabled: true, sort_order: 10 };
+const EMPTY: PlanForm = {
+  code: "", name: "", description: "", tier_rank: 1, monthly_credits: "", monthly_price: "", annual_price: "",
+  is_enabled: true, sort_order: 10, max_resolution: "720p", watermark_required: false, commercial_use: true,
+  max_concurrent_jobs: "1", queue_priority: "normal", allowed_model_codes: "",
+};
 
 function money(amount: number, currency: string) {
   try {
@@ -85,6 +103,12 @@ export default function SubscriptionPlansPage() {
       annual_price: plan.annual_price == null ? "" : String(plan.annual_price),
       is_enabled: plan.is_enabled,
       sort_order: plan.sort_order,
+      max_resolution: plan.entitlements?.max_resolution || "720p",
+      watermark_required: !!plan.entitlements?.watermark_required,
+      commercial_use: plan.entitlements?.commercial_use !== false,
+      max_concurrent_jobs: String(plan.entitlements?.max_concurrent_jobs || 1),
+      queue_priority: plan.entitlements?.queue_priority || "normal",
+      allowed_model_codes: (plan.entitlements?.allowed_model_codes || []).join(","),
     });
     setFormError("");
     setMessage("");
@@ -113,6 +137,14 @@ export default function SubscriptionPlansPage() {
           annual_price: annual,
           is_enabled: form.is_enabled,
           sort_order: form.sort_order,
+          entitlements: {
+            max_resolution: form.max_resolution,
+            watermark_required: form.watermark_required,
+            commercial_use: form.commercial_use,
+            max_concurrent_jobs: Number(form.max_concurrent_jobs) || 1,
+            queue_priority: form.queue_priority,
+            allowed_model_codes: form.allowed_model_codes.split(",").map((item) => item.trim()).filter(Boolean),
+          },
         }),
       });
       setEditing(undefined);
@@ -249,6 +281,37 @@ export default function SubscriptionPlansPage() {
               <label>
                 <span className="mb-1.5 block text-xs text-gray-500">排序</span>
                 <input type="number" value={form.sort_order} onChange={(e) => setForm({ ...form, sort_order: Number(e.target.value) || 0 })} className="admin-input" />
+              </label>
+              <label>
+                <span className="mb-1.5 block text-xs text-gray-500">最高分辨率</span>
+                <select value={form.max_resolution} onChange={(e) => setForm({ ...form, max_resolution: e.target.value })} className="admin-input">
+                  <option value="480p">480p</option>
+                  <option value="720p">720p</option>
+                  <option value="1080p">1080p</option>
+                </select>
+              </label>
+              <label>
+                <span className="mb-1.5 block text-xs text-gray-500">同时进行任务数</span>
+                <input type="number" min="1" value={form.max_concurrent_jobs} onChange={(e) => setForm({ ...form, max_concurrent_jobs: e.target.value })} className="admin-input" />
+              </label>
+              <label>
+                <span className="mb-1.5 block text-xs text-gray-500">排队优先级</span>
+                <select value={form.queue_priority} onChange={(e) => setForm({ ...form, queue_priority: e.target.value })} className="admin-input">
+                  <option value="normal">普通</option>
+                  <option value="high">优先处理</option>
+                </select>
+              </label>
+              <label className="sm:col-span-2">
+                <span className="mb-1.5 block text-xs text-gray-500">可用型号（逗号分隔，留空表示全部）</span>
+                <input value={form.allowed_model_codes} onChange={(e) => setForm({ ...form, allowed_model_codes: e.target.value })} placeholder="例如：video_sd2_0" className="admin-input" />
+              </label>
+              <label className="flex items-center gap-2 rounded-xl border border-gray-100 bg-gray-50 px-3 py-3 text-sm text-gray-700">
+                <input type="checkbox" checked={form.watermark_required} onChange={(e) => setForm({ ...form, watermark_required: e.target.checked })} />
+                作品需要水印
+              </label>
+              <label className="flex items-center gap-2 rounded-xl border border-gray-100 bg-gray-50 px-3 py-3 text-sm text-gray-700">
+                <input type="checkbox" checked={form.commercial_use} onChange={(e) => setForm({ ...form, commercial_use: e.target.checked })} />
+                允许商用
               </label>
               <label className="flex items-center gap-2 rounded-xl border border-gray-100 bg-gray-50 px-3 py-3 text-sm text-gray-700 sm:col-span-2">
                 <input type="checkbox" checked={form.is_enabled} onChange={(e) => setForm({ ...form, is_enabled: e.target.checked })} />

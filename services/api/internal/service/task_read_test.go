@@ -66,7 +66,8 @@ func TestTaskReadDatabase(t *testing.T) {
 		  output jsonb DEFAULT '{}', error_message text, upstream_task_id text,
 		  type text DEFAULT 'image', model_id bigint, input jsonb DEFAULT '{}',
 		  estimated_cost numeric DEFAULT 1, actual_cost numeric DEFAULT 0,
-		  error_code text, created_at timestamptz DEFAULT now(), finished_at timestamptz);
+		  error_code text, created_at timestamptz DEFAULT now(), finished_at timestamptz,
+		  tier_code text, tier_snapshot jsonb);
 		CREATE TEMP TABLE task_events (
 		  id bigserial PRIMARY KEY, task_id bigint, event_type text,
 		  payload jsonb, created_at timestamptz DEFAULT now());

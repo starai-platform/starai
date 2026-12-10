@@ -109,22 +109,24 @@ type PlanDTO struct {
 	MonthlyPrice   float64  `json:"monthly_price"`
 	AnnualPrice    *float64 `json:"annual_price"`
 	// AnnualSavingPercent compares the annual price with 12 monthly purchases.
-	AnnualSavingPercent int       `json:"annual_saving_percent"`
-	IsEnabled           bool      `json:"is_enabled"`
-	SortOrder           int       `json:"sort_order"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	AnnualSavingPercent int          `json:"annual_saving_percent"`
+	IsEnabled           bool         `json:"is_enabled"`
+	SortOrder           int          `json:"sort_order"`
+	Entitlements        Entitlements `json:"entitlements"`
+	UpdatedAt           time.Time    `json:"updated_at"`
 }
 
 type PlanInput struct {
-	Code           string   `json:"code"`
-	Name           string   `json:"name"`
-	Description    string   `json:"description"`
-	TierRank       int      `json:"tier_rank"`
-	MonthlyCredits float64  `json:"monthly_credits"`
-	MonthlyPrice   float64  `json:"monthly_price"`
-	AnnualPrice    *float64 `json:"annual_price"`
-	IsEnabled      bool     `json:"is_enabled"`
-	SortOrder      int      `json:"sort_order"`
+	Code           string        `json:"code"`
+	Name           string        `json:"name"`
+	Description    string        `json:"description"`
+	TierRank       int           `json:"tier_rank"`
+	MonthlyCredits float64       `json:"monthly_credits"`
+	MonthlyPrice   float64       `json:"monthly_price"`
+	AnnualPrice    *float64      `json:"annual_price"`
+	IsEnabled      bool          `json:"is_enabled"`
+	SortOrder      int           `json:"sort_order"`
+	Entitlements   *Entitlements `json:"entitlements,omitempty"`
 }
 
 func (p PlanDTO) termPrice(term string) (float64, bool) {
@@ -161,12 +163,19 @@ func annualSavingPercent(monthly float64, annual *float64) int {
 }
 
 const planColumns = `id, code, name, description, tier_rank, monthly_credits::float8, monthly_price::float8,
-	annual_price::float8, is_enabled, sort_order, updated_at`
+	annual_price::float8, is_enabled, sort_order, max_resolution, watermark_required, commercial_use,
+	max_concurrent_jobs, queue_priority, allowed_model_codes, updated_at`
 
 func scanPlan(row pgx.Row) (PlanDTO, error) {
 	var p PlanDTO
+	var codes []byte
 	err := row.Scan(&p.ID, &p.Code, &p.Name, &p.Description, &p.TierRank, &p.MonthlyCredits, &p.MonthlyPrice,
-		&p.AnnualPrice, &p.IsEnabled, &p.SortOrder, &p.UpdatedAt)
+		&p.AnnualPrice, &p.IsEnabled, &p.SortOrder, &p.Entitlements.MaxResolution, &p.Entitlements.WatermarkRequired,
+		&p.Entitlements.CommercialUse, &p.Entitlements.MaxConcurrentJobs, &p.Entitlements.QueuePriority, &codes, &p.UpdatedAt)
+	p.Entitlements.AllowedModelCodes = []string{}
+	if len(codes) > 0 {
+		_ = json.Unmarshal(codes, &p.Entitlements.AllowedModelCodes)
+	}
 	p.AnnualSavingPercent = annualSavingPercent(p.MonthlyPrice, p.AnnualPrice)
 	return p, err
 }
@@ -231,15 +240,42 @@ func (s *SubscriptionService) UpsertPlan(ctx context.Context, in PlanInput) (Pla
 	if !fitsCurrency(in.MonthlyPrice, currency) || (in.AnnualPrice != nil && !fitsCurrency(*in.AnnualPrice, currency)) {
 		return PlanDTO{}, fmt.Errorf("价格的小数位数不符合当前支付币种 %s 的要求", currency)
 	}
+	ent := DefaultRechargeEntitlements()
+	if in.Entitlements != nil {
+		ent = *in.Entitlements
+		if norm, ok := NormalizeResolution(ent.MaxResolution); ok {
+			ent.MaxResolution = norm
+		} else {
+			return PlanDTO{}, errors.New("最高分辨率只能是 480p、720p 或 1080p")
+		}
+		if ent.MaxConcurrentJobs < 1 || ent.MaxConcurrentJobs > 100 {
+			return PlanDTO{}, errors.New("同时任务数必须在 1 到 100 之间")
+		}
+		if ent.QueuePriority == "" {
+			ent.QueuePriority = QueuePriorityNormal
+		}
+		if ent.QueuePriority != QueuePriorityNormal && ent.QueuePriority != QueuePriorityHigh {
+			return PlanDTO{}, errors.New("排队优先级只能是 normal 或 high")
+		}
+		if ent.AllowedModelCodes == nil {
+			ent.AllowedModelCodes = []string{}
+		}
+	}
+	allowedJSON, _ := json.Marshal(ent.AllowedModelCodes)
 	return scanPlan(s.db.QueryRow(ctx, `
-		INSERT INTO subscription_plans (code, name, description, tier_rank, monthly_credits, monthly_price, annual_price, is_enabled, sort_order)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		INSERT INTO subscription_plans (code, name, description, tier_rank, monthly_credits, monthly_price, annual_price, is_enabled, sort_order,
+		  max_resolution, watermark_required, commercial_use, max_concurrent_jobs, queue_priority, allowed_model_codes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, tier_rank=EXCLUDED.tier_rank,
 		  monthly_credits=EXCLUDED.monthly_credits, monthly_price=EXCLUDED.monthly_price, annual_price=EXCLUDED.annual_price,
-		  is_enabled=EXCLUDED.is_enabled, sort_order=EXCLUDED.sort_order, updated_at=now()
+		  is_enabled=EXCLUDED.is_enabled, sort_order=EXCLUDED.sort_order,
+		  max_resolution=EXCLUDED.max_resolution, watermark_required=EXCLUDED.watermark_required,
+		  commercial_use=EXCLUDED.commercial_use, max_concurrent_jobs=EXCLUDED.max_concurrent_jobs,
+		  queue_priority=EXCLUDED.queue_priority, allowed_model_codes=EXCLUDED.allowed_model_codes, updated_at=now()
 		RETURNING `+planColumns,
 		in.Code, in.Name, strings.TrimSpace(in.Description), in.TierRank, roundCredits(in.MonthlyCredits),
-		in.MonthlyPrice, in.AnnualPrice, in.IsEnabled, in.SortOrder))
+		in.MonthlyPrice, in.AnnualPrice, in.IsEnabled, in.SortOrder,
+		ent.MaxResolution, ent.WatermarkRequired, ent.CommercialUse, ent.MaxConcurrentJobs, ent.QueuePriority, allowedJSON))
 }
 
 // currency is the platform payment currency used for plan prices and orders.

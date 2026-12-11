@@ -16,6 +16,36 @@ func TestNormalizeResolution_case_canonical(t *testing.T) {
 	}
 }
 
+func TestResolveDefaultTiers_usesConfiguredWhenPresent(t *testing.T) {
+	configured := Entitlements{
+		MaxResolution: "480p", WatermarkRequired: true, CommercialUse: false,
+		MaxConcurrentJobs: 2, QueuePriority: QueuePriorityNormal, AllowedModelCodes: []string{},
+	}
+	rechargeCfg := Entitlements{
+		MaxResolution: "1080p", WatermarkRequired: false, CommercialUse: true,
+		MaxConcurrentJobs: 3, QueuePriority: QueuePriorityHigh, AllowedModelCodes: []string{"m1"},
+	}
+	free, recharge := ResolveDefaultTiers(configured, true, rechargeCfg, true)
+	if free.MaxResolution != "480p" || free.MaxConcurrentJobs != 2 {
+		t.Fatalf("free = %+v", free)
+	}
+	if recharge.MaxResolution != "1080p" || recharge.MaxConcurrentJobs != 3 || recharge.QueuePriority != QueuePriorityHigh {
+		t.Fatalf("recharge = %+v", recharge)
+	}
+}
+
+func TestResolveDefaultTiers_fallsBackWhenMissing(t *testing.T) {
+	free, recharge := ResolveDefaultTiers(Entitlements{}, false, Entitlements{}, false)
+	wantFree := DefaultFreeEntitlements()
+	wantRecharge := DefaultRechargeEntitlements()
+	if free.MaxResolution != wantFree.MaxResolution || free.MaxConcurrentJobs != wantFree.MaxConcurrentJobs {
+		t.Fatalf("free fallback = %+v", free)
+	}
+	if recharge.MaxResolution != wantRecharge.MaxResolution || recharge.WatermarkRequired != wantRecharge.WatermarkRequired {
+		t.Fatalf("recharge fallback = %+v", recharge)
+	}
+}
+
 func TestResolutionExceeds_above_limit(t *testing.T) {
 	exceeds, err := ResolutionExceeds("1080p", "720p")
 	if err != nil || !exceeds {

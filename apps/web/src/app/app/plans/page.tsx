@@ -6,20 +6,48 @@ import { api, hasUserSession } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
 import { SubscriptionConfirm, type ConfirmTarget } from "@/components/subscription/SubscriptionConfirm";
 import {
+  entitlementHasWatermark,
   formatPlanAmount,
   formatPlanTime,
+  modelAccessText,
   termPrice,
   type MyPlanResponse,
   type PaymentConfig,
   type PlanOrder,
   type PlanTerm,
   type SubscriptionPlan,
+  type TierEntitlements,
 } from "@/components/subscription/types";
+
+type DefaultTiers = {
+  free: TierEntitlements;
+  recharge: TierEntitlements;
+};
+
+const FALLBACK_DEFAULT_TIERS: DefaultTiers = {
+  free: {
+    max_resolution: "720p",
+    watermark_required: true,
+    commercial_use: false,
+    max_concurrent_jobs: 1,
+    queue_priority: "normal",
+    allowed_model_codes: [],
+  },
+  recharge: {
+    max_resolution: "720p",
+    watermark_required: false,
+    commercial_use: true,
+    max_concurrent_jobs: 1,
+    queue_priority: "normal",
+    allowed_model_codes: [],
+  },
+};
 
 export default function PlansPage() {
   const { td, locale, formatNumber } = useI18n();
   const [plans, setPlans] = useState<SubscriptionPlan[] | null>(null);
   const [currency, setCurrency] = useState("");
+  const [defaultTiers, setDefaultTiers] = useState<DefaultTiers>(FALLBACK_DEFAULT_TIERS);
   const [me, setMe] = useState<MyPlanResponse | null>(null);
   const [payment, setPayment] = useState<PaymentConfig | null>(null);
   const [term, setTerm] = useState<PlanTerm>("month");
@@ -41,10 +69,13 @@ export default function PlansPage() {
 
   useEffect(() => {
     setCancelled(new URLSearchParams(window.location.search).has("canceled"));
-    api<{ items: SubscriptionPlan[]; currency: string }>("/api/subscription-plans")
+    api<{ items: SubscriptionPlan[]; currency: string; default_tiers?: DefaultTiers }>("/api/subscription-plans")
       .then((r) => {
         setPlans(r.items || []);
         setCurrency(r.currency || "");
+        if (r.default_tiers?.free && r.default_tiers?.recharge) {
+          setDefaultTiers(r.default_tiers);
+        }
       })
       .catch(() => setPlans([]));
     api<PaymentConfig>("/api/payment/config")
@@ -128,7 +159,7 @@ export default function PlansPage() {
         </div>
       )}
 
-      {visible.some((plan) => plan.entitlements) && (
+      {plans !== null && (
         <div className="mb-5 overflow-x-auto rounded-2xl border border-gray-100 bg-white dark:border-white/10 dark:bg-gray-900" data-testid="plan-compare">
           <table className="min-w-full text-left text-xs text-gray-600 dark:text-gray-300">
             <thead className="text-gray-900 dark:text-gray-100">
@@ -145,39 +176,66 @@ export default function PlansPage() {
               {[
                 {
                   label: td("tier.compare.resolution", "最高分辨率"),
-                  free: "720p",
-                  recharge: "720p",
+                  free: defaultTiers.free.max_resolution || "—",
+                  recharge: defaultTiers.recharge.max_resolution || "—",
                   value: (plan: SubscriptionPlan) => plan.entitlements?.max_resolution || "—",
                 },
                 {
                   label: td("tier.compare.watermark", "水印"),
-                  free: td("tier.plan.withWatermark", "作品含水印"),
-                  recharge: td("tier.plan.noWatermark", "无水印下载"),
-                  value: (plan: SubscriptionPlan) => (plan.entitlements?.watermark_required || plan.entitlements?.watermark
+                  free: entitlementHasWatermark(defaultTiers.free)
+                    ? td("tier.plan.withWatermark", "作品含水印")
+                    : td("tier.plan.noWatermark", "无水印下载"),
+                  recharge: entitlementHasWatermark(defaultTiers.recharge)
+                    ? td("tier.plan.withWatermark", "作品含水印")
+                    : td("tier.plan.noWatermark", "无水印下载"),
+                  value: (plan: SubscriptionPlan) => (entitlementHasWatermark(plan.entitlements)
                     ? td("tier.plan.withWatermark", "作品含水印")
                     : td("tier.plan.noWatermark", "无水印下载")),
                 },
                 {
                   label: td("tier.compare.commercial", "商用"),
-                  free: td("tier.badge.nonCommercial", "仅限个人非商业用途"),
-                  recharge: td("tier.badge.commercial", "可商用"),
+                  free: defaultTiers.free.commercial_use
+                    ? td("tier.badge.commercial", "可商用")
+                    : td("tier.badge.nonCommercial", "仅限个人非商业用途"),
+                  recharge: defaultTiers.recharge.commercial_use
+                    ? td("tier.badge.commercial", "可商用")
+                    : td("tier.badge.nonCommercial", "仅限个人非商业用途"),
                   value: (plan: SubscriptionPlan) => (plan.entitlements?.commercial_use
                     ? td("tier.badge.commercial", "可商用")
                     : td("tier.badge.nonCommercial", "仅限个人非商业用途")),
                 },
                 {
                   label: td("tier.compare.concurrency", "同时任务"),
-                  free: "1",
-                  recharge: "1",
+                  free: String(defaultTiers.free.max_concurrent_jobs ?? "—"),
+                  recharge: String(defaultTiers.recharge.max_concurrent_jobs ?? "—"),
                   value: (plan: SubscriptionPlan) => String(plan.entitlements?.max_concurrent_jobs ?? "—"),
                 },
                 {
                   label: td("tier.compare.priority", "排队"),
-                  free: td("tier.plan.priorityNormal", "排队优先级：普通"),
-                  recharge: td("tier.plan.priorityNormal", "排队优先级：普通"),
+                  free: defaultTiers.free.queue_priority === "high"
+                    ? td("tier.plan.priorityHigh", "排队优先级：优先处理")
+                    : td("tier.plan.priorityNormal", "排队优先级：普通"),
+                  recharge: defaultTiers.recharge.queue_priority === "high"
+                    ? td("tier.plan.priorityHigh", "排队优先级：优先处理")
+                    : td("tier.plan.priorityNormal", "排队优先级：普通"),
                   value: (plan: SubscriptionPlan) => (plan.entitlements?.queue_priority === "high"
                     ? td("tier.plan.priorityHigh", "排队优先级：优先处理")
                     : td("tier.plan.priorityNormal", "排队优先级：普通")),
+                },
+                {
+                  label: td("tier.compare.models", "可用型号"),
+                  free: modelAccessText(defaultTiers.free.allowed_model_codes, {
+                    all: td("tier.plan.modelsAll", "全部型号可用"),
+                    limited: (list) => td("tier.plan.modelsLimited", "可用型号：{codes}", { codes: list }),
+                  }),
+                  recharge: modelAccessText(defaultTiers.recharge.allowed_model_codes, {
+                    all: td("tier.plan.modelsAll", "全部型号可用"),
+                    limited: (list) => td("tier.plan.modelsLimited", "可用型号：{codes}", { codes: list }),
+                  }),
+                  value: (plan: SubscriptionPlan) => modelAccessText(plan.entitlements?.allowed_model_codes, {
+                    all: td("tier.plan.modelsAll", "全部型号可用"),
+                    limited: (list) => td("tier.plan.modelsLimited", "可用型号：{codes}", { codes: list }),
+                  }),
                 },
               ].map((row) => (
                 <tr key={row.label} className="border-t border-gray-100 dark:border-white/10">
@@ -256,7 +314,7 @@ export default function PlansPage() {
                   <ul className="mt-3 space-y-1.5 text-xs text-gray-600 dark:text-gray-300" data-testid="plan-entitlements">
                     <li>{td("tier.plan.maxResolution", "最高分辨率：{resolution}", { resolution: plan.entitlements.max_resolution })}</li>
                     <li>
-                      {plan.entitlements.watermark_required || plan.entitlements.watermark
+                      {entitlementHasWatermark(plan.entitlements)
                         ? td("tier.plan.withWatermark", "作品含水印")
                         : td("tier.plan.noWatermark", "无水印下载")}
                     </li>
@@ -270,6 +328,12 @@ export default function PlansPage() {
                       {plan.entitlements.queue_priority === "high"
                         ? td("tier.plan.priorityHigh", "排队优先级：优先处理")
                         : td("tier.plan.priorityNormal", "排队优先级：普通")}
+                    </li>
+                    <li>
+                      {modelAccessText(plan.entitlements.allowed_model_codes, {
+                        all: td("tier.plan.modelsAll", "全部型号可用"),
+                        limited: (list) => td("tier.plan.modelsLimited", "可用型号：{codes}", { codes: list }),
+                      })}
                     </li>
                   </ul>
                 )}

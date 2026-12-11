@@ -3331,7 +3331,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                 )}
                 {showWatermarkHint && isVideo && (
                   <span data-testid="tier-watermark-hint" className="whitespace-nowrap text-xs text-amber-500">
-                    {td("tier.freeWatermarkHint", "免费版作品带水印")}
+                    {td("tier.plan.withWatermark", "作品含水印")}
                   </span>
                 )}
                 {estimatedCost !== null && isMultiCollab && (

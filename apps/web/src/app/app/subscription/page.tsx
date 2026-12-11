@@ -4,7 +4,16 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
-import { formatPlanAmount, formatPlanTime, type MyEntitlementsResponse, type MyPlanResponse, type PlanGrant, type PlanTerm } from "@/components/subscription/types";
+import {
+  entitlementHasWatermark,
+  formatPlanAmount,
+  formatPlanTime,
+  modelAccessText,
+  type MyEntitlementsResponse,
+  type MyPlanResponse,
+  type PlanGrant,
+  type PlanTerm,
+} from "@/components/subscription/types";
 
 const STATUS_STYLE: Record<string, string> = {
   active: "bg-green-50 text-green-600 dark:bg-green-500/10 dark:text-green-300",
@@ -106,10 +115,20 @@ export default function MyPlanPage() {
           </div>
           <ul className="mt-3 space-y-1.5 text-sm text-gray-600 dark:text-gray-300">
             <li>{td("tier.plan.maxResolution", "最高分辨率：{resolution}", { resolution: entitlements.entitlements.max_resolution })}</li>
-            <li>{entitlements.entitlements.watermark ? td("tier.freeWatermarkHint", "免费版作品带水印") : td("tier.plan.noWatermark", "无水印下载")}</li>
+            <li>
+              {entitlementHasWatermark(entitlements.entitlements)
+                ? td("tier.plan.withWatermark", "作品含水印")
+                : td("tier.plan.noWatermark", "无水印下载")}
+            </li>
             <li>{entitlements.entitlements.commercial_use ? td("tier.badge.commercial", "可商用") : td("tier.badge.nonCommercial", "仅限个人非商业用途")}</li>
             <li>{td("tier.usage", "进行中 {active}/{max}", { active: entitlements.usage.active_jobs, max: entitlements.usage.max_concurrent_jobs })}</li>
             <li>{entitlements.entitlements.queue_priority === "high" ? td("tier.plan.priorityHigh", "排队优先级：优先处理") : td("tier.plan.priorityNormal", "排队优先级：普通")}</li>
+            <li>
+              {modelAccessText(entitlements.entitlements.allowed_model_codes, {
+                all: td("tier.plan.modelsAll", "全部型号可用"),
+                limited: (list) => td("tier.plan.modelsLimited", "可用型号：{codes}", { codes: list }),
+              })}
+            </li>
           </ul>
         </div>
       )}

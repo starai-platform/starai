@@ -625,12 +625,17 @@ func (s *EntitlementService) activePlan(ctx context.Context, userID int64, now t
 	return &plan, nil
 }
 
+// hasPaidRecharge is true after any successful credit top-up: an online recharge
+// order, or a card/online ledger grant. Admin copy treats both as「充值用户」.
 func (s *EntitlementService) hasPaidRecharge(ctx context.Context, userID int64) (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM orders
 			WHERE user_id=$1 AND order_type='recharge' AND status='paid'
+		) OR EXISTS (
+			SELECT 1 FROM wallet_transactions
+			WHERE user_id=$1 AND direction='in' AND type IN ('card_recharge','online_recharge')
 		)`, userID).Scan(&exists)
 	return exists, err
 }
@@ -660,6 +665,34 @@ func (s *EntitlementService) tierConfigs(ctx context.Context) (free Entitlements
 		}
 	}
 	return free, freeOK, recharge, rechargeOK, rows.Err()
+}
+
+// ResolveDefaultTiers picks free/recharge limits for the public plan catalog.
+// Missing configs fall back to the shipped defaults so the marketing table always has values.
+func ResolveDefaultTiers(free Entitlements, freeOK bool, recharge Entitlements, rechargeOK bool) (Entitlements, Entitlements) {
+	outFree := DefaultFreeEntitlements()
+	if freeOK {
+		outFree = free
+	}
+	outRecharge := DefaultRechargeEntitlements()
+	if rechargeOK {
+		outRecharge = recharge
+	}
+	return outFree, outRecharge
+}
+
+// DefaultTierCatalog returns the configured free/recharge entitlements for /api/subscription-plans.
+// On read failure it returns shipped defaults so the catalog page can still render.
+func (s *EntitlementService) DefaultTierCatalog(ctx context.Context) (free Entitlements, recharge Entitlements) {
+	if s == nil || s.db == nil {
+		return DefaultFreeEntitlements(), DefaultRechargeEntitlements()
+	}
+	freeCfg, freeOK, rechargeCfg, rechargeOK, err := s.tierConfigs(ctx)
+	if err != nil {
+		log.Printf("tier entitlements: catalog read failed: %v", err)
+		return DefaultFreeEntitlements(), DefaultRechargeEntitlements()
+	}
+	return ResolveDefaultTiers(freeCfg, freeOK, rechargeCfg, rechargeOK)
 }
 
 func (s *EntitlementService) plansByCode(ctx context.Context) (map[string]ResolvedPlan, error) {

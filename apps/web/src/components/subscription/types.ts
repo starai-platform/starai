@@ -154,6 +154,20 @@ export function termPrice(plan: SubscriptionPlan, term: PlanTerm): number | null
   return term === "year" ? plan.annual_price : plan.monthly_price;
 }
 
+/** Empty allowlist means every model is available (same rule as runtime ModelAllowed). */
+export function modelAccessText(
+  codes: string[] | undefined | null,
+  labels: { all: string; limited: (list: string) => string }
+): string {
+  const list = (codes || []).map((code) => code.trim()).filter(Boolean);
+  if (list.length === 0) return labels.all;
+  return labels.limited(list.join(", "));
+}
+
+export function entitlementHasWatermark(ent: Pick<TierEntitlements, "watermark" | "watermark_required"> | undefined | null): boolean {
+  return !!(ent?.watermark_required || ent?.watermark);
+}
+
 export function formatPlanAmount(amount: number, currency: string, locale: string) {
   try {
     return new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: currency === "JPY" ? 0 : 2 }).format(amount);

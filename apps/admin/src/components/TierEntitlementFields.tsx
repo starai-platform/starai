@@ -53,7 +53,7 @@ function asForm(value: unknown, fallback: TierForm): TierForm {
     max_resolution: typeof raw.max_resolution === "string" && RESOLUTIONS.includes(raw.max_resolution as (typeof RESOLUTIONS)[number])
       ? raw.max_resolution
       : fallback.max_resolution,
-    watermark_required: raw.watermark_required === true,
+    watermark_required: raw.watermark_required === true || raw.watermark === true,
     commercial_use: raw.commercial_use === true,
     max_concurrent_jobs: Number.isFinite(jobs) && jobs >= 1 ? String(Math.trunc(jobs)) : fallback.max_concurrent_jobs,
     queue_priority: raw.queue_priority === "high" ? "high" : "normal",
@@ -333,7 +333,7 @@ export function TierEntitlementConfig({
         />
         <Fields
           title="充值用户档"
-          hint="没有生效套餐，但成功付过至少一笔充值的用户"
+          hint="没有生效套餐，但成功付过至少一笔在线充值或卡密充值的用户"
           form={rechargeForm}
           onChange={setRechargeForm}
         />

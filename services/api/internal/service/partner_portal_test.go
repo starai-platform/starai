@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -69,5 +70,31 @@ func TestMasking(t *testing.T) {
 	}
 	if maskText("星光旅人") != "星***" || maskOrderNo("ord_123_abcdef") != "***abcdef" {
 		t.Fatal("mask text/order")
+	}
+}
+
+func TestPortalStatementsAll(t *testing.T) {
+	e := newPartnerEnv(t)
+	a, aUser := e.top(3000)
+	b := e.sub(a, 1000)
+	for i, p := range []int64{a, b} {
+		if _, err := e.pool.Exec(e.ctx, `INSERT INTO partner_statements (public_id, partner_id, period, status) VALUES ($1,$2,'2003-03-01','posted')`,
+			fmt.Sprintf("pst_all_%d_%d", time.Now().UnixNano(), i), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, total, err := e.svc.PortalStatements(e.ctx, aUser, "all", 1, 20)
+	if err != nil || total != 2 || len(items) != 2 {
+		t.Fatalf("all statements: %d %v", total, err)
+	}
+	own, total, err := e.svc.PortalStatements(e.ctx, aUser, "", 1, 20)
+	if err != nil || total != 1 || own[0].PartnerLevel != 1 {
+		t.Fatalf("own statements: %d %v", total, err)
+	}
+	// A level-2 partner asking for "all" gets only its own.
+	bUser, _ := e.user()
+	e.pool.Exec(e.ctx, `UPDATE partners SET user_id=$1 WHERE id=$2`, bUser, b)
+	if _, total, err := e.svc.PortalStatements(e.ctx, bUser, "all", 1, 20); err != nil || total != 1 {
+		t.Fatalf("level-2 all: %d %v", total, err)
 	}
 }

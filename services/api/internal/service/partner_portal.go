@@ -676,12 +676,17 @@ func (s *PartnerService) listStatements(ctx context.Context, f StatementFilter) 
 }
 
 func (s *PartnerService) PortalStatements(ctx context.Context, userID int64, target string, page, pageSize int) ([]PartnerStatementDTO, int, error) {
+	// "all" asks for the partner itself and all its level-2 partners.
+	all := strings.TrimSpace(target) == "all"
+	if all {
+		target = ""
+	}
 	actor, t, err := s.access(ctx, userID, target, false)
 	if err != nil {
 		return nil, 0, err
 	}
 	ids := []int64{t.ID}
-	if strings.TrimSpace(target) == "all" && actor.Level == 1 {
+	if all && actor.Level == 1 {
 		if ids, err = s.treeIDs(ctx, actor); err != nil {
 			return nil, 0, err
 		}

@@ -70,7 +70,7 @@
 `startPartnerSettlementScheduler` 每 10 分钟运行一次 `PartnerService.RunSettlement(now)`：
 
 - 当 `now` 的 UTC 日期 ≥ 结算日时，`period` = 上个月；否则不处理。
-- 对每个有待结算项的代理，在单独的事务里：`pg_try_advisory_xact_lock(partner_id)`，若该代理该 `period` 已有对账单就跳过；否则汇总 `pending` 且 `earned_at < 本月 1 日 00:00 UTC` 的分成（取 `amount − refunded_amount`）和 `statement_id IS NULL` 的调整，插入对账单（唯一约束兜底），回写 `statement_id`，分成改为 `settled`。
+- 对每个有待结算项的代理，在单独的事务里：先 `SELECT ... FOR UPDATE` 锁住该代理行（并发的结算会排队），若该代理该 `period` 已有对账单就跳过；否则汇总 `pending` 且 `earned_at < 本月 1 日 00:00 UTC` 的分成（取 `amount − refunded_amount`）和 `statement_id IS NULL` 的调整，插入对账单（唯一约束兜底），回写 `statement_id`，分成改为 `settled`。
 - 不需要确认时同一事务内入账（更新余额、写流水，状态 posted）；需要确认时状态 `pending_approval`，管理员确认时再入账。违规停用的代理对账单状态为 `withheld`，不入账。
 - 服务停机错过结算日时，下次运行会补上；当月 1 日到结算日之间产生的分成因 `earned_at` 条件留到下一期。
 

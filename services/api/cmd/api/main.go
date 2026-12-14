@@ -60,6 +60,7 @@ func main() {
 	adminSvc := service.NewAdminService(pool, billingSvc, cfg.AdminJWT)
 	paymentSvc := service.NewPaymentService(pool, billingSvc)
 	subscriptionSvc := service.NewSubscriptionService(pool, billingSvc, paymentSvc, cfg.BaseURL)
+	partnerSvc := service.NewPartnerService(pool)
 	gallerySvc := service.NewGalleryService(pool)
 	homeSvc := service.NewHomeService(pool)
 	presetSvc := service.NewPresetService(pool)
@@ -118,6 +119,7 @@ func main() {
 	agentSvc := service.NewAgentService(pool, billingSvc, qClient, storageClient)
 	startBillingReconciler(ctx, opsSvc, billingSvc, agentSvc)
 	startPlanScheduler(ctx, subscriptionSvc)
+	startPartnerSettlementScheduler(ctx, partnerSvc)
 	if count, syncErr := contentI18nSvc.SyncCatalog(ctx, modelSvc, agentSvc); syncErr != nil {
 		log.Printf("warning: dynamic content translation catalog sync failed: %v", syncErr)
 	} else {
@@ -125,6 +127,7 @@ func main() {
 	}
 
 	h := handler.New(cfg, authSvc, walletSvc, modelSvc, chatSvc, taskSvc, worksSvc, adminSvc, billingSvc, paymentSvc, opsSvc, gallerySvc, agentSvc, cacheClient, storageClient, homeSvc, presetSvc, assetSvc, roleTplSvc, oauthSvc, captchaSvc, emailOTPSvc, contentI18nSvc, canvasSvc, subscriptionSvc)
+	h.SetPartners(partnerSvc)
 
 	r := gin.New()
 	trustedProxies := []string{}
@@ -291,6 +294,34 @@ func startBillingReconciler(ctx context.Context, opsSvc *service.OpsService, bil
 	go func() {
 		run()
 		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	}()
+}
+
+// startPartnerSettlementScheduler creates last month's partner statements once the
+// configured settlement day has come. It runs every 10 minutes; statements are created at
+// most once per partner and month, so several API instances can run it.
+func startPartnerSettlementScheduler(ctx context.Context, partnerSvc *service.PartnerService) {
+	run := func() {
+		created, err := partnerSvc.RunSettlement(ctx)
+		if err != nil {
+			log.Printf("partner settlement failed: %v", err)
+		}
+		if created > 0 {
+			log.Printf("partner settlement created %d statements", created)
+		}
+	}
+	go func() {
+		run()
+		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {

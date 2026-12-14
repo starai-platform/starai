@@ -64,6 +64,7 @@ type Handler struct {
 	contentI18n   *service.ContentI18nService
 	canvases      *service.CanvasService
 	subscriptions *service.SubscriptionService
+	partners      *service.PartnerService
 	i18nBackfill  atomic.Bool
 	i18nUIWrite   sync.Mutex
 	documentCache documentTextCache

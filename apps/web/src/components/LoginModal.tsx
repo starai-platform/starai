@@ -3,6 +3,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { browserStorage, forgetPartnerCode, initialSignupCode, normalizeSignupCode } from "@/lib/partnerCode";
 import { useAuthStore } from "@/store/auth";
 import type { User } from "@starai/shared-types";
 import { SKIP_FORCED_ANNOUNCEMENT_ONCE_KEY } from "@/components/ForcedAnnouncementModal";
@@ -169,8 +170,7 @@ export function LoginModal({ open, onClose }: Props) {
       return;
     }
     resetForm();
-    const fromURL = new URLSearchParams(window.location.search).get("referral_code") || "";
-    setReferralCode(fromURL.replace(/\D/g, "").slice(0, 6));
+    setReferralCode(initialSignupCode(window.location.search, browserStorage()));
     setTab("email");
     api<{ google: boolean; github: boolean }>("/api/auth/oauth/providers")
       .then((value) => setProviders(value || {}))
@@ -240,6 +240,7 @@ export function LoginModal({ open, onClose }: Props) {
         body: JSON.stringify({ email, code: emailCode, referral_code: referralCode.trim() }),
       });
       setAuth(res.token, res.user);
+      try { forgetPartnerCode(browserStorage()); } catch { /* optional remembered partner code */ }
       if (res.needs_set_password) {
         setIsNewUser(!!res.is_new_user);
         setStep("set_password");
@@ -352,7 +353,7 @@ export function LoginModal({ open, onClose }: Props) {
                       {countdown > 0 ? `${countdown}s` : t("login.getCode")}
                     </button>
                   </div>
-                  <input type="text" placeholder={t("login.referral")} value={referralCode} onChange={(e) => setReferralCode(e.target.value.replace(/\D/g, "").slice(0, 6))} maxLength={6} className="w-full rounded-xl border border-gray-200 px-4 py-3 focus:border-primary focus:outline-none" />
+                  <input type="text" placeholder={t("login.referral")} value={referralCode} onChange={(e) => setReferralCode(normalizeSignupCode(e.target.value))} maxLength={16} className="w-full rounded-xl border border-gray-200 px-4 py-3 focus:border-primary focus:outline-none" />
                   <label className="flex cursor-pointer select-none items-start gap-2 text-xs text-gray-500">
                     <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} className="mt-0.5" />
                     <span>

@@ -18,8 +18,8 @@
 
 ## 4. 分成生成
 
-- [ ] 4.1 `PartnerService.RecordOrderCommissionTx`：按 design 第 3 节计算两级份额（整数分运算、先算二级、四舍五入）、非 USD 跳过并记日志、违规停用规则、`ON CONFLICT DO NOTHING`。验证：单元测试覆盖 100 USD 30%/15% 和 9.99 USD 30%/12.5% 两个 spec 示例、二级违规份额归平台、一级违规不生成。
-- [ ] 4.2 接入 `PaymentService.completeOrder`（仅 pending/expired → paid）、`createMockOrder`、`createPlanOrderWithConfig(mock)`；卡密充值路径不接入。验证：数据库测试覆盖充值、套餐购买、升级都生成分成，重复回调只有一组记录，卡密充值没有分成，现有 payment/subscription 测试通过。
+- [x] 4.1 `PartnerService.RecordOrderCommissionTx`：按 design 第 3 节计算两级份额（整数分运算、先算二级、四舍五入）、非 USD 跳过并记日志、违规停用规则、`ON CONFLICT DO NOTHING`。验证：单元测试覆盖 100 USD 30%/15% 和 9.99 USD 30%/12.5% 两个 spec 示例、二级违规份额归平台、一级违规不生成。
+- [x] 4.2 接入 `PaymentService.completeOrder`（仅 pending/expired → paid）、`createMockOrder`、`createPlanOrderWithConfig(mock)`；卡密充值路径不接入。验证：数据库测试覆盖充值、套餐购买、升级都生成分成，重复回调只有一组记录，卡密充值没有分成，现有 payment/subscription 测试通过。
 
 ## 5. 退款冲减与手工调账
 

@@ -299,7 +299,10 @@ func (s *PaymentService) createMockOrder(ctx context.Context, userID int64, amou
 			`INSERT INTO orders (order_no, user_id, channel, amount, currency, compute_credited, status, paid_at, payment_package_id)
 			 VALUES ($1,$2,$3,$4,$5,$6,'paid',now(),$7)`,
 			orderNo, userID, channel, amount, currency, credited, packageID)
-		return err
+		if err != nil {
+			return err
+		}
+		return recordOrderCommissionTx(ctx, tx, orderNo)
 	}); err != nil {
 		return nil, err
 	}
@@ -570,6 +573,9 @@ func (s *PaymentService) createPlanOrderWithConfig(ctx context.Context, cfg Paym
 		if err != nil {
 			return nil, err
 		}
+		if err := recordOrderCommissionTx(ctx, tx, orderNo); err != nil {
+			return nil, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
@@ -739,6 +745,9 @@ func (s *PaymentService) completeOrder(ctx context.Context, orderNo, channel, pr
 	if _, err = tx.Exec(ctx, `
 		UPDATE orders SET status='paid', provider_trade_no=$1, callback_digest=$2, paid_at=now(), updated_at=now()
 		WHERE order_no=$3`, providerTrade, digest, orderNo); err != nil {
+		return nil, err
+	}
+	if err = recordOrderCommissionTx(ctx, tx, orderNo); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(ctx); err != nil {

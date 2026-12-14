@@ -188,7 +188,7 @@ func TestPartnerBackfill(t *testing.T) {
 
 	paid, _ := e.user()
 	if _, err := e.pool.Exec(e.ctx, `INSERT INTO orders (order_no, user_id, amount, status, paid_at) VALUES ($1,$2,10,'paid',now())`,
-		fmt.Sprintf("ord_pt_%d", partnerTestSeq.Add(1)), paid); err != nil {
+		fmt.Sprintf("ord_pt_%d_%d", time.Now().UnixNano(), partnerTestSeq.Add(1)), paid); err != nil {
 		t.Fatal(err)
 	}
 	wantUserError(t, e.svc.Backfill(e.ctx, paid, code))

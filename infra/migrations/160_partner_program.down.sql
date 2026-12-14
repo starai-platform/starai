@@ -1,0 +1,12 @@
+DELETE FROM system_configs WHERE key IN ('partner_default_rate_bp','partner_settlement_day','partner_statement_requires_approval');
+DROP TABLE IF EXISTS partner_rate_changes;
+DROP TABLE IF EXISTS partner_balance_transactions;
+DROP TABLE IF EXISTS partner_balances;
+DROP TABLE IF EXISTS partner_adjustments;
+DROP TABLE IF EXISTS partner_order_refunds;
+DROP TABLE IF EXISTS partner_commissions;
+DROP TABLE IF EXISTS partner_statements;
+DROP TABLE IF EXISTS partner_attributions;
+DROP TABLE IF EXISTS partner_invites;
+DROP TABLE IF EXISTS partner_codes;
+DROP TABLE IF EXISTS partners;

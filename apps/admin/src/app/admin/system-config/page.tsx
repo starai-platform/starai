@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { adminApi, adminUploadFile } from "@/lib/api";
+import { PartnerSettingsSection } from "@/components/partner/PartnerSettingsSection";
 import { UI_TRANSLATION_KEYS, UI_TRANSLATION_ZH_LABELS, type UITranslationOverride } from "@starai/shared-types";
 
 interface UILanguageRow {
@@ -1399,6 +1400,8 @@ export default function SystemConfigPage() {
           <div className="mb-4 text-sm font-semibold text-gray-900">登录与注册</div>
           <div className="grid grid-cols-1 gap-4">{MEMBER_ITEMS.map((item) => renderItem(item))}</div>
         </section>
+
+        <PartnerSettingsSection />
 
         <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm shadow-gray-950/5">
           <div className="mb-4 text-sm font-semibold text-gray-900">内容安全</div>

@@ -38,7 +38,7 @@
 
 ## 8. 管理端接口
 
-- [ ] 8.1 注册 `/admin/api/partners*`、`/admin/api/partner-commissions`、`/admin/api/partner-statements`（含 CSV 导出）和配置接口，写操作加 `superAdminOnly` 并写 `admin_operation_logs`。验证：handler 测试覆盖非超级管理员写操作被拒、开通/改比例/停用/登记退款/确认对账单都产生操作日志、CSV 表头和金额正确。
+- [x] 8.1 注册 `/admin/api/partners*`、`/admin/api/partner-commissions`、`/admin/api/partner-statements`（含 CSV 导出）和配置接口，写操作加 `superAdminOnly` 并写 `admin_operation_logs`。验证：handler 测试覆盖非超级管理员写操作被拒、开通/改比例/停用/登记退款/确认对账单都产生操作日志、CSV 表头和金额正确。
 
 ## 9. 用户端前端（apps/web）
 

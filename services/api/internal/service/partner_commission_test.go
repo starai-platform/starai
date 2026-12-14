@@ -184,3 +184,78 @@ func TestViolationStopCancelsPendingCommissions(t *testing.T) {
 		t.Fatalf("later order %v", got)
 	}
 }
+
+func TestRefundBeforeAndAfterSettlement(t *testing.T) {
+	e := newPartnerEnv(t)
+	a, _ := e.top(3000)
+	b := e.sub(a, 1500)
+	u := e.attributed(b)
+
+	// Before settlement: 40 of 100 refunded reduces both shares to 9.00.
+	o1 := e.mockRecharge(u, 100)
+	if _, err := e.svc.RegisterRefund(e.ctx, o1, 40, 0, "partial"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.commissions(o1); got[a] != 900 || got[b] != 900 {
+		t.Fatalf("after partial refund %v", got)
+	}
+	_, err := e.svc.RegisterRefund(e.ctx, o1, 60.01, 0, "")
+	wantUserError(t, err) // more than the order
+	if _, err := e.svc.RegisterRefund(e.ctx, o1, 60, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	var cancelled int
+	e.pool.QueryRow(e.ctx, `SELECT count(*) FROM partner_commissions WHERE order_no=$1 AND status='cancelled'`, o1).Scan(&cancelled)
+	if cancelled != 2 {
+		t.Fatalf("full refund should cancel both shares, cancelled=%d", cancelled)
+	}
+
+	// After settlement: a full refund creates −15.00 clawbacks for each partner.
+	o2 := e.mockRecharge(u, 100)
+	e.pool.Exec(e.ctx, `UPDATE partner_commissions SET status='settled' WHERE order_no=$1`, o2)
+	res, err := e.svc.RegisterRefund(e.ctx, o2, 100, 0, "")
+	if err != nil || res.ClawedBack != 2 {
+		t.Fatalf("settled refund %+v %v", res, err)
+	}
+	clawback := func(p int64) int64 {
+		var c int64
+		e.pool.QueryRow(e.ctx, `SELECT COALESCE(ROUND(SUM(amount)*100),0)::bigint FROM partner_adjustments WHERE order_no=$1 AND partner_id=$2 AND kind='clawback'`, o2, p).Scan(&c)
+		return c
+	}
+	if clawback(a) != -1500 || clawback(b) != -1500 {
+		t.Fatalf("clawbacks a=%d b=%d", clawback(a), clawback(b))
+	}
+}
+
+func TestRefundPartialsAddUpExactly(t *testing.T) {
+	e := newPartnerEnv(t)
+	a, _ := e.top(3333)
+	u := e.attributed(a)
+	o := e.mockRecharge(u, 9.99) // 3.33
+	for _, part := range []float64{3.33, 3.33, 3.33} {
+		if _, err := e.svc.RegisterRefund(e.ctx, o, part, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refunded, amount int64
+	var status string
+	e.pool.QueryRow(e.ctx, `SELECT ROUND(refunded_amount*100)::bigint, ROUND(amount*100)::bigint, status FROM partner_commissions WHERE order_no=$1`, o).Scan(&refunded, &amount, &status)
+	if refunded != amount || status != "cancelled" {
+		t.Fatalf("refunded=%d amount=%d status=%s", refunded, amount, status)
+	}
+}
+
+func TestManualAdjustment(t *testing.T) {
+	e := newPartnerEnv(t)
+	a, _ := e.top(3000)
+	wantUserError(t, e.svc.AddAdjustment(e.ctx, a, 10, " ", 0))
+	wantUserError(t, e.svc.AddAdjustment(e.ctx, a, 0.001, "rounding to zero", 0))
+	if err := e.svc.AddAdjustment(e.ctx, a, -12.5, "活动补差", 0); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	e.pool.QueryRow(e.ctx, `SELECT count(*) FROM partner_adjustments WHERE partner_id=$1 AND kind='manual' AND amount=-12.50 AND statement_id IS NULL`, a).Scan(&n)
+	if n != 1 {
+		t.Fatalf("manual adjustments=%d", n)
+	}
+}

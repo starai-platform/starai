@@ -213,10 +213,11 @@ func (s *OAuthService) loginOrRegister(ctx context.Context, provider string, ide
 	if err != nil {
 		return nil, err
 	}
-	referrerID, err = s.auth.ResolveReferrer(ctx, referralCode)
+	signup, err := s.auth.ResolveSignupCode(ctx, referralCode)
 	if err != nil {
 		return nil, err
 	}
+	referrerID = signup.ReferrerID
 
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -253,6 +254,9 @@ func (s *OAuthService) loginOrRegister(ctx context.Context, provider string, ide
 		}
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO wallets (user_id) VALUES ($1)`, userID); err != nil {
+		return nil, err
+	}
+	if err = attachPartnerTx(ctx, tx, userID, signup, "signup"); err != nil {
 		return nil, err
 	}
 	if err = s.auth.grantSignupBonusTx(ctx, tx, userID); err != nil {

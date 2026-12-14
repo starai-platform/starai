@@ -12,9 +12,9 @@
 
 ## 3. 注册归属
 
-- [ ] 3.1 `PartnerService.ResolveSignupCode`：6 位数字走现有 `ResolveReferrer`，推广码查 active 的码和代理，其余报“推荐码无效”；提供在建用户事务内插入归属（含 IP 和 24 小时同 IP 超过 3 个的异常标记）的方法；新增 context 传递客户端 IP 的辅助函数。验证：单元测试覆盖码分类；数据库测试覆盖异常标记阈值。
-- [ ] 3.2 在 `AuthService.Register`、`EmailOTPService.VerifyAndLogin` 新用户分支、`OAuthService.loginOrRegister` 新用户分支接入；对应 handler 设置客户端 IP。验证：数据库测试中三种注册方式用推广码注册都产生归属、无推荐人；用 6 位推荐码注册行为与改动前一致（现有 auth 测试通过）。
-- [ ] 3.3 补填推广码：资格判断（无归属、无推荐人、注册 24 小时内、没有 paid 订单）和补填。验证：数据库测试覆盖付款后被拒、超时被拒、成功补填后不能再填。
+- [x] 3.1 `PartnerService.ResolveSignupCode`：6 位数字走现有 `ResolveReferrer`，推广码查 active 的码和代理，其余报“推荐码无效”；提供在建用户事务内插入归属（含 IP 和 24 小时同 IP 超过 3 个的异常标记）的方法；新增 context 传递客户端 IP 的辅助函数。验证：单元测试覆盖码分类；数据库测试覆盖异常标记阈值。
+- [x] 3.2 在 `AuthService.Register`、`EmailOTPService.VerifyAndLogin` 新用户分支、`OAuthService.loginOrRegister` 新用户分支接入；对应 handler 设置客户端 IP。验证：数据库测试中三种注册方式用推广码注册都产生归属、无推荐人；用 6 位推荐码注册行为与改动前一致（现有 auth 测试通过）。
+- [x] 3.3 补填推广码：资格判断（无归属、无推荐人、注册 24 小时内、没有 paid 订单）和补填。验证：数据库测试覆盖付款后被拒、超时被拒、成功补填后不能再填。
 
 ## 4. 分成生成
 

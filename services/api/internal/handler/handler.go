@@ -425,7 +425,7 @@ func (h *Handler) Register(c *gin.Context) {
 		util.BadRequest(c, "参数错误")
 		return
 	}
-	result, err := h.auth.Register(c.Request.Context(), req.Email, req.Password, req.Nickname, req.ReferralCode)
+	result, err := h.auth.Register(service.WithClientIP(c.Request.Context(), c.ClientIP()), req.Email, req.Password, req.Nickname, req.ReferralCode)
 	if err == service.ErrUserExists {
 		util.Fail(c, 409, 409, "用户已存在")
 		return
@@ -525,7 +525,7 @@ func (h *Handler) VerifyEmailCode(c *gin.Context) {
 		util.BadRequest(c, "参数错误")
 		return
 	}
-	res, err := h.emailOTP.VerifyAndLogin(c.Request.Context(), req.Email, req.Code, req.ReferralCode)
+	res, err := h.emailOTP.VerifyAndLogin(service.WithClientIP(c.Request.Context(), c.ClientIP()), req.Email, req.Code, req.ReferralCode)
 	if err != nil {
 		util.Fail(c, 400, 400, err.Error())
 		return
@@ -589,7 +589,7 @@ func (h *Handler) OAuthCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, site+"/auth/callback#error="+url.QueryEscape(errParam))
 		return
 	}
-	result, err := h.oauth.HandleCallback(ctx, provider, c.Query("code"), c.Query("state"), h.oauthRedirectURI(c, provider))
+	result, err := h.oauth.HandleCallback(service.WithClientIP(ctx, c.ClientIP()), provider, c.Query("code"), c.Query("state"), h.oauthRedirectURI(c, provider))
 	if err != nil {
 		c.Redirect(http.StatusFound, site+"/auth/callback#error="+url.QueryEscape(err.Error()))
 		return

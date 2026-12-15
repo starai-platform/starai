@@ -25,3 +25,18 @@ PARTNER_TEST_DATABASE_URL=postgres://starai:starai@localhost:5432/starai_partner
 go test ./internal/service/ -run 'TestSettlementConcurrentWithRefund|TestPartnerViolationCoversPreviouslyNormalStoppedSub|...' -count=1
 # PASS
 ```
+
+## 发布与线上复测（starai-test）
+
+| 项 | 值 |
+|---|---|
+| 本地提交 | `68ea69a`（已推 `origin/feature_agent_program`） |
+| 测试机提交 | `62c1695`（`git am` 同一补丁） |
+| 部署 | 仅重建 `api` 容器，healthy |
+| 复测脚本 | `docs/docs/acceptance-evidence/retest_bug01_bug02.py` |
+| 批次 | `BF121517573265` |
+| BUG-01 | **PASS**（3/3 并发，经济头寸 18.00：入账 30 + 未入账 clawback −12） |
+| BUG-02 | **PASS**（已正常停用二级 → 一级违规后 `stop_type=violation`、pending=0、`frozen=true`、结算余额仍 0） |
+| 配置 | 结算设置已恢复为测前值（日 15 / 默认 30% / 无需确认） |
+
+证据：`docs/docs/acceptance-evidence/retest-bug01-bug02-BF121517573265.json`

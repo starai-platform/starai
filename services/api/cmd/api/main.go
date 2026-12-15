@@ -56,6 +56,8 @@ func main() {
 	opsSvc := service.NewOpsService(pool, billingSvc, cfg.AdminJWT)
 	chatSvc := service.NewChatService(pool, modelSvc, billingSvc, rtClient, opsSvc)
 	taskSvc := service.NewTaskService(pool, modelSvc, billingSvc, qClient, opsSvc)
+	entitlementSvc := service.NewEntitlementService(pool)
+	taskSvc.SetEntitlements(entitlementSvc)
 	worksSvc := service.NewWorksService(pool)
 	adminSvc := service.NewAdminService(pool, billingSvc, cfg.AdminJWT)
 	paymentSvc := service.NewPaymentService(pool, billingSvc)
@@ -117,6 +119,7 @@ func main() {
 	}
 	startExpiredWorksCleaner(ctx, worksSvc, storageClient)
 	agentSvc := service.NewAgentService(pool, billingSvc, qClient, storageClient)
+	agentSvc.SetEntitlements(entitlementSvc)
 	startBillingReconciler(ctx, opsSvc, billingSvc, agentSvc)
 	startPlanScheduler(ctx, subscriptionSvc)
 	startPartnerSettlementScheduler(ctx, partnerSvc)
@@ -128,6 +131,7 @@ func main() {
 
 	h := handler.New(cfg, authSvc, walletSvc, modelSvc, chatSvc, taskSvc, worksSvc, adminSvc, billingSvc, paymentSvc, opsSvc, gallerySvc, agentSvc, cacheClient, storageClient, homeSvc, presetSvc, assetSvc, roleTplSvc, oauthSvc, captchaSvc, emailOTPSvc, contentI18nSvc, canvasSvc, subscriptionSvc)
 	h.SetPartners(partnerSvc)
+	h.SetEntitlements(entitlementSvc)
 
 	r := gin.New()
 	trustedProxies := []string{}

@@ -38,6 +38,7 @@ func planHandlerEnv(t *testing.T) (*Handler, *pgxpool.Pool) {
 		wallet: service.NewWalletService(pool, b), ops: service.NewOpsService(pool, b, "plan-handler-test-key"),
 		admin:         service.NewAdminService(pool, b, "plan-handler-test-key"),
 		subscriptions: service.NewSubscriptionService(pool, b, payment, ""),
+		entitlements:  service.NewEntitlementService(pool),
 	}, pool
 }
 
@@ -89,7 +90,7 @@ func TestPlanEndpoints(t *testing.T) {
 		t.Fatalf("save answered %d: %v", code, out)
 	}
 
-	// The public list shows enabled plans only, with the payment currency.
+	// The public list shows enabled plans only, with the payment currency and default tiers.
 	code, out := planCall{method: http.MethodGet, path: "/api/subscription-plans"}.run(h.ListSubscriptionPlans)
 	data, _ := out["data"].(map[string]any)
 	if code != http.StatusOK || data["currency"] == "" {
@@ -103,6 +104,15 @@ func TestPlanEndpoints(t *testing.T) {
 	}
 	if !seen[tag+"-on"] || seen[tag+"-off"] {
 		t.Fatalf("listed plans = %v", seen)
+	}
+	tiers, _ := data["default_tiers"].(map[string]any)
+	freeTier, _ := tiers["free"].(map[string]any)
+	rechargeTier, _ := tiers["recharge"].(map[string]any)
+	if freeTier["max_resolution"] == nil || freeTier["max_concurrent_jobs"] == nil {
+		t.Fatalf("default free tier missing: %v", tiers)
+	}
+	if rechargeTier["max_resolution"] == nil || rechargeTier["max_concurrent_jobs"] == nil {
+		t.Fatalf("default recharge tier missing: %v", tiers)
 	}
 
 	var user int64

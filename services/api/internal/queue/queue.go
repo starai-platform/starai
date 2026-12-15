@@ -8,12 +8,14 @@ import (
 )
 
 const (
-	TypeImageTask    = "image:generate"
-	TypeComposeTask  = "media:compose"
-	TypeWorkflowTask = "workflow:run"
-	QueueDefault     = "default"
-	QueueImage       = "image"
-	QueueWorkflow    = "workflow"
+	TypeImageTask         = "image:generate"
+	TypeComposeTask       = "media:compose"
+	TypeWorkflowTask      = "workflow:run"
+	QueueDefault          = "default"
+	QueueImage            = "image"
+	QueueImagePriority    = "image_priority"
+	QueueWorkflow         = "workflow"
+	QueueWorkflowPriority = "workflow_priority"
 )
 
 type ImageTaskPayload struct {
@@ -43,7 +45,25 @@ func NewClient(redisURL string) (*asynq.Client, error) {
 	return asynq.NewClient(opt), nil
 }
 
+func ImageQueueForPriority(priority string) string {
+	if priority == "high" {
+		return QueueImagePriority
+	}
+	return QueueImage
+}
+
+func WorkflowQueueForPriority(priority string) string {
+	if priority == "high" {
+		return QueueWorkflowPriority
+	}
+	return QueueWorkflow
+}
+
 func EnqueueImageTask(client *asynq.Client, payload ImageTaskPayload) error {
+	return EnqueueImageTaskWithPriority(client, payload, "normal")
+}
+
+func EnqueueImageTaskWithPriority(client *asynq.Client, payload ImageTaskPayload, priority string) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -51,11 +71,15 @@ func EnqueueImageTask(client *asynq.Client, payload ImageTaskPayload) error {
 	task := asynq.NewTask(TypeImageTask, data)
 	// 视频异步轮询默认 15 分钟，但模型可通过 poll_timeout_sec 覆盖，
 	// 需高于 asynq 默认 30 分钟任务超时以兼容长轮询配置。
-	_, err = client.Enqueue(task, asynq.Queue(QueueImage), asynq.MaxRetry(3), asynq.Timeout(90*time.Minute))
+	_, err = client.Enqueue(task, asynq.Queue(ImageQueueForPriority(priority)), asynq.MaxRetry(3), asynq.Timeout(90*time.Minute))
 	return err
 }
 
 func EnqueueWorkflowTask(client *asynq.Client, payload WorkflowTaskPayload) error {
+	return EnqueueWorkflowTaskWithPriority(client, payload, "normal")
+}
+
+func EnqueueWorkflowTaskWithPriority(client *asynq.Client, payload WorkflowTaskPayload, priority string) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -63,16 +87,20 @@ func EnqueueWorkflowTask(client *asynq.Client, payload WorkflowTaskPayload) erro
 	task := asynq.NewTask(TypeWorkflowTask, data)
 	// AI 漫剧会串行经历规划、关键帧、视频片段和合成，默认 30 分钟不足以
 	// 覆盖正常的第三方视频轮询。阶段状态由数据库持久化，超时仍保留兜底重试。
-	_, err = client.Enqueue(task, asynq.Queue(QueueWorkflow), asynq.MaxRetry(1), asynq.Timeout(6*time.Hour))
+	_, err = client.Enqueue(task, asynq.Queue(WorkflowQueueForPriority(priority)), asynq.MaxRetry(1), asynq.Timeout(6*time.Hour))
 	return err
 }
 
 func EnqueueComposeTask(client *asynq.Client, payload ComposeTaskPayload) error {
+	return EnqueueComposeTaskWithPriority(client, payload, "normal")
+}
+
+func EnqueueComposeTaskWithPriority(client *asynq.Client, payload ComposeTaskPayload, priority string) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 	task := asynq.NewTask(TypeComposeTask, data)
-	_, err = client.Enqueue(task, asynq.Queue(QueueImage), asynq.MaxRetry(1), asynq.Timeout(90*time.Minute))
+	_, err = client.Enqueue(task, asynq.Queue(ImageQueueForPriority(priority)), asynq.MaxRetry(1), asynq.Timeout(90*time.Minute))
 	return err
 }

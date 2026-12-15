@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { adminApi, adminUploadFile } from "@/lib/api";
 import { PartnerSettingsSection } from "@/components/partner/PartnerSettingsSection";
+import { TierEntitlementConfig } from "@/components/TierEntitlementFields";
 import { UI_TRANSLATION_KEYS, UI_TRANSLATION_ZH_LABELS, type UITranslationOverride } from "@starai/shared-types";
 
 interface UILanguageRow {
@@ -833,6 +834,12 @@ export default function SystemConfigPage() {
           {/* <div className="rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-500 shadow-sm">保存后前台与后台品牌区域会同步读取最新配置</div> */}
         </div>
       </div>
+
+      <TierEntitlementConfig
+        enabled={configs.tier_entitlements_enabled !== false && configs.tier_entitlements_enabled !== "false"}
+        free={configs.tier_entitlements_free}
+        recharge={configs.tier_entitlements_recharge}
+      />
 
       {versionOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setVersionOpen(false)}>

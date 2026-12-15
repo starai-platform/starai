@@ -40,10 +40,15 @@ func (h *Handler) subscriptionsReady(c *gin.Context) bool {
 	return true
 }
 
-// ListSubscriptionPlans returns the enabled plans and the platform payment currency.
+// ListSubscriptionPlans returns the enabled plans, platform payment currency, and the
+// free/recharge default entitlements used by the public comparison table.
 func (h *Handler) ListSubscriptionPlans(c *gin.Context) {
 	if h.subscriptions == nil {
-		util.OK(c, map[string]interface{}{"items": []interface{}{}, "currency": ""})
+		free, recharge := service.DefaultFreeEntitlements(), service.DefaultRechargeEntitlements()
+		util.OK(c, map[string]interface{}{
+			"items": []interface{}{}, "currency": "",
+			"default_tiers": map[string]service.Entitlements{"free": free, "recharge": recharge},
+		})
 		return
 	}
 	plans, err := h.subscriptions.ListPlans(c.Request.Context(), false)
@@ -52,7 +57,14 @@ func (h *Handler) ListSubscriptionPlans(c *gin.Context) {
 		return
 	}
 	cfg, _ := h.payment.ProviderConfig(c.Request.Context())
-	util.OK(c, map[string]interface{}{"items": plans, "currency": cfg.Currency})
+	free, recharge := service.DefaultFreeEntitlements(), service.DefaultRechargeEntitlements()
+	if h.entitlements != nil {
+		free, recharge = h.entitlements.DefaultTierCatalog(c.Request.Context())
+	}
+	util.OK(c, map[string]interface{}{
+		"items": plans, "currency": cfg.Currency,
+		"default_tiers": map[string]service.Entitlements{"free": free, "recharge": recharge},
+	})
 }
 
 // GetMySubscription returns the user's current plan, queued purchases, grants, purchase

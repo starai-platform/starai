@@ -19,15 +19,20 @@ import (
 )
 
 type TaskService struct {
-	db      *pgxpool.Pool
-	models  *ModelService
-	billing *billing.Service
-	queue   *asynq.Client
-	ops     *OpsService
+	db           *pgxpool.Pool
+	models       *ModelService
+	billing      *billing.Service
+	queue        *asynq.Client
+	ops          *OpsService
+	entitlements *EntitlementService
 }
 
 func NewTaskService(db *pgxpool.Pool, models *ModelService, billing *billing.Service, q *asynq.Client, ops *OpsService) *TaskService {
 	return &TaskService{db: db, models: models, billing: billing, queue: q, ops: ops}
+}
+
+func (s *TaskService) SetEntitlements(e *EntitlementService) {
+	s.entitlements = e
 }
 
 type TaskDTO struct {
@@ -47,6 +52,8 @@ type TaskDTO struct {
 	ActualCost     float64                `json:"actual_cost"`
 	ErrorCode      *string                `json:"error_code,omitempty"`
 	ErrorMessage   *string                `json:"error_message,omitempty"`
+	TierCode       string                 `json:"tier_code,omitempty"`
+	TierSnapshot   map[string]interface{} `json:"tier_snapshot,omitempty"`
 	CreatedAt      string                 `json:"created_at"`
 	FinishedAt     *string                `json:"finished_at,omitempty"`
 }
@@ -189,15 +196,50 @@ func (s *TaskService) CreateCompose(ctx context.Context, userID int64, input Cre
 		params["subtitle_timing"] = input.SubtitleTiming
 	}
 	inputJSON, _ := json.Marshal(params)
+	var snap *TierSnapshot
+	var snapJSON []byte
+	var tierCode *string
+	priority := QueuePriorityNormal
+	if s.entitlements != nil {
+		resolved, err := s.entitlements.Resolve(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		snap = &resolved
+		priority = resolved.QueuePriority
+		tc := resolved.TierCode
+		tierCode = &tc
+		snapJSON, _ = MarshalTierSnapshot(resolved)
+	}
 	var taskID int64
-	if err := s.db.QueryRow(ctx, `
-		INSERT INTO tasks (task_no, user_id, model_id, type, status, input, estimated_cost)
-		VALUES ($1,$2,NULL,'compose','pending',$3,0) RETURNING id`,
-		taskNo, userID, inputJSON).Scan(&taskID); err != nil {
-		return nil, err
+	if snap != nil {
+		tx, err := s.db.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
+		if err := s.entitlements.EnforceConcurrencyTx(ctx, tx, userID, *snap); err != nil {
+			return nil, err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO tasks (task_no, user_id, model_id, type, status, input, estimated_cost, tier_code, tier_snapshot)
+			VALUES ($1,$2,NULL,'compose','pending',$3,0,$4,$5) RETURNING id`,
+			taskNo, userID, inputJSON, tierCode, snapJSON).Scan(&taskID); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := s.db.QueryRow(ctx, `
+			INSERT INTO tasks (task_no, user_id, model_id, type, status, input, estimated_cost)
+			VALUES ($1,$2,NULL,'compose','pending',$3,0) RETURNING id`,
+			taskNo, userID, inputJSON).Scan(&taskID); err != nil {
+			return nil, err
+		}
 	}
 	s.addEvent(ctx, taskID, "created", map[string]interface{}{"estimated_cost": 0, "type": "compose"})
-	if err := queue.EnqueueComposeTask(s.queue, queue.ComposeTaskPayload{TaskNo: taskNo, UserID: userID, Input: params}); err != nil {
+	if err := queue.EnqueueComposeTaskWithPriority(s.queue, queue.ComposeTaskPayload{TaskNo: taskNo, UserID: userID, Input: params}, priority); err != nil {
 		s.FailTask(ctx, taskNo, "QUEUE_ERROR", "合成任务入队失败")
 		return nil, err
 	}
@@ -239,6 +281,45 @@ func (s *TaskService) Create(ctx context.Context, userID int64, input CreateTask
 	if err := NormalizeMediaTaskParams(model, params); err != nil {
 		return nil, err
 	}
+
+	var snap *TierSnapshot
+	var snapJSON []byte
+	var tierCode *string
+	priority := QueuePriorityNormal
+	if s.entitlements != nil {
+		resolved, err := s.entitlements.Resolve(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if resolved.TierSource != TierSourceDisabled {
+			plans, err := s.entitlements.PlanOptions(ctx)
+			if err != nil {
+				return nil, err
+			}
+			resStr, _ := params["resolution"].(string)
+			decision, tierErr := EnforceSubmit(resolved, plans, SubmitRequest{
+				ModelCode:          model.Code,
+				RequestMode:        model.RequestMode,
+				Resolution:         resStr,
+				ResolutionExplicit: true,
+			})
+			if tierErr != nil {
+				return nil, tierErr
+			}
+			if decision.Resolution != "" {
+				params["resolution"] = decision.Resolution
+			}
+			if decision.StripUpstreamWatermark {
+				params["watermark"] = false
+			}
+		}
+		snap = &resolved
+		priority = resolved.QueuePriority
+		tc := resolved.TierCode
+		tierCode = &tc
+		snapJSON, _ = MarshalTierSnapshot(resolved)
+	}
+
 	params["_price_rule_snapshot"] = copyMap(model.PriceRule)
 
 	estimated := s.models.EstimateCost(model, params, 0, 0)
@@ -253,10 +334,15 @@ func (s *TaskService) Create(ctx context.Context, userID int64, input CreateTask
 		if err := validateAgentSubmissionTx(ctx, tx, userID, params); err != nil {
 			return err
 		}
+		if snap != nil {
+			if err := s.entitlements.EnforceConcurrencyTx(ctx, tx, userID, *snap); err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, `
-			INSERT INTO tasks (task_no, user_id, model_id, type, status, input, estimated_cost)
-			VALUES ($1,$2,$3,$4,'pending',$5,$6) RETURNING id`,
-			taskNo, userID, model.ID, taskType, inputJSON, estimated).Scan(&taskID)
+			INSERT INTO tasks (task_no, user_id, model_id, type, status, input, estimated_cost, tier_code, tier_snapshot)
+			VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8) RETURNING id`,
+			taskNo, userID, model.ID, taskType, inputJSON, estimated, tierCode, snapJSON).Scan(&taskID)
 	}); err != nil {
 		if errors.Is(err, billing.ErrInsufficientBalance) {
 			return s.createBalanceFailedTask(ctx, userID, model.ID, taskType, taskNo, inputJSON, estimated)
@@ -269,7 +355,7 @@ func (s *TaskService) Create(ctx context.Context, userID int64, input CreateTask
 	payload := queue.ImageTaskPayload{
 		TaskNo: taskNo, UserID: userID, ModelID: model.ID, ModelCode: model.Code, Input: params,
 	}
-	if err := queue.EnqueueImageTask(s.queue, payload); err != nil {
+	if err := queue.EnqueueImageTaskWithPriority(s.queue, payload, priority); err != nil {
 		if cleanupErr := s.FailTask(ctx, taskNo, "QUEUE_ERROR", "任务入队失败"); cleanupErr != nil {
 			return nil, fmt.Errorf("任务入队失败: %v；回滚冻结额度失败: %w", err, cleanupErr)
 		}
@@ -530,7 +616,7 @@ func (s *TaskService) List(ctx context.Context, userID int64, page, pageSize int
 		return nil, 0, err
 	}
 	defer rows.Close()
-	return scanTasks(rows, total, false)
+	return scanTasks(rows, total, false, false)
 }
 
 func (s *TaskService) ListAdmin(ctx context.Context, page, pageSize int, status string) ([]TaskDTO, int, error) {
@@ -553,24 +639,25 @@ func (s *TaskService) ListAdmin(ctx context.Context, page, pageSize int, status 
 	args = append(args, pageSize, (page-1)*pageSize)
 	rows, err := s.db.Query(ctx, `
 		SELECT t.task_no, t.upstream_task_id, t.type, t.status, m.code, t.input, t.output, t.estimated_cost, t.actual_cost, t.error_code, t.error_message, t.created_at, t.finished_at,
-		       COALESCE(u.nickname, ''), COALESCE((SELECT a.identifier FROM auth_identities a WHERE a.user_id=u.id AND a.provider='email' ORDER BY a.id LIMIT 1), ''), m.display_name
+		       COALESCE(u.nickname, ''), COALESCE((SELECT a.identifier FROM auth_identities a WHERE a.user_id=u.id AND a.provider='email' ORDER BY a.id LIMIT 1), ''), m.display_name,
+		       COALESCE(t.tier_code, ''), t.tier_snapshot
 		FROM tasks t LEFT JOIN models m ON m.id=t.model_id JOIN users u ON u.id=t.user_id WHERE `+where+` ORDER BY t.created_at DESC LIMIT $`+itoa(argN)+` OFFSET $`+itoa(argN+1), args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	return scanTasks(rows, total, true)
+	return scanTasks(rows, total, true, true)
 }
 
 func itoa(n int) string {
 	return strconv.Itoa(n)
 }
 
-func scanTasks(rows pgx.Rows, total int, includeUser bool) ([]TaskDTO, int, error) {
+func scanTasks(rows pgx.Rows, total int, includeUser, includeTier bool) ([]TaskDTO, int, error) {
 	var items []TaskDTO
 	for rows.Next() {
 		var t TaskDTO
-		var input, output []byte
+		var input, output, snapshot []byte
 		var created time.Time
 		var finished *time.Time
 		var upstreamTaskID *string
@@ -579,8 +666,14 @@ func scanTasks(rows pgx.Rows, total int, includeUser bool) ([]TaskDTO, int, erro
 		if includeUser {
 			dest = append(dest, &t.UserName, &t.UserEmail, &t.ModelName)
 		}
+		if includeTier {
+			dest = append(dest, &t.TierCode, &snapshot)
+		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, 0, err
+		}
+		if includeTier && len(snapshot) > 0 && string(snapshot) != "null" {
+			_ = json.Unmarshal(snapshot, &t.TierSnapshot)
 		}
 		if upstreamTaskID != nil && *upstreamTaskID != "" {
 			t.UpstreamTaskID = upstreamTaskID
@@ -674,12 +767,23 @@ func (s *TaskService) cancelTask(ctx context.Context, taskNo string, expectedUse
 }
 
 func (s *TaskService) Retry(ctx context.Context, taskNo string) error {
+	return s.retryTask(ctx, taskNo, nil, true)
+}
+
+func (s *TaskService) RetryByUser(ctx context.Context, userID int64, taskNo string) error {
+	return s.retryTask(ctx, taskNo, &userID, false)
+}
+
+func (s *TaskService) retryTask(ctx context.Context, taskNo string, expectedUserID *int64, byAdmin bool) error {
 	var userID, modelID int64
-	var input []byte
+	var input, existingSnapRaw []byte
 	var status string
-	err := s.db.QueryRow(ctx, `SELECT user_id, model_id, input, status FROM tasks WHERE task_no=$1`, taskNo).Scan(&userID, &modelID, &input, &status)
+	err := s.db.QueryRow(ctx, `SELECT user_id, model_id, input, status, tier_snapshot FROM tasks WHERE task_no=$1`, taskNo).Scan(&userID, &modelID, &input, &status, &existingSnapRaw)
 	if err != nil {
 		return err
+	}
+	if expectedUserID != nil && userID != *expectedUserID {
+		return errors.New("无权操作该任务")
 	}
 	if status != "failed" {
 		return errors.New("仅失败任务可重试")
@@ -701,6 +805,52 @@ func (s *TaskService) Retry(ctx context.Context, taskNo string) error {
 	if err := normalizeMediaParams(model, params); err != nil {
 		return err
 	}
+
+	var snap *TierSnapshot
+	var snapJSON []byte
+	var tierCode *string
+	priority := QueuePriorityNormal
+	if byAdmin {
+		if len(existingSnapRaw) > 0 {
+			var existing TierSnapshot
+			if err := json.Unmarshal(existingSnapRaw, &existing); err == nil && existing.QueuePriority != "" {
+				priority = existing.QueuePriority
+			}
+		}
+	} else if s.entitlements != nil {
+		resolved, err := s.entitlements.Resolve(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if resolved.TierSource != TierSourceDisabled {
+			plans, err := s.entitlements.PlanOptions(ctx)
+			if err != nil {
+				return err
+			}
+			resStr, _ := params["resolution"].(string)
+			decision, tierErr := EnforceSubmit(resolved, plans, SubmitRequest{
+				ModelCode:          model.Code,
+				RequestMode:        model.RequestMode,
+				Resolution:         resStr,
+				ResolutionExplicit: true,
+			})
+			if tierErr != nil {
+				return tierErr
+			}
+			if decision.Resolution != "" {
+				params["resolution"] = decision.Resolution
+			}
+			if decision.StripUpstreamWatermark {
+				params["watermark"] = false
+			}
+		}
+		snap = &resolved
+		priority = resolved.QueuePriority
+		tc := resolved.TierCode
+		tierCode = &tc
+		snapJSON, _ = MarshalTierSnapshot(resolved)
+	}
+
 	params["_price_rule_snapshot"] = copyMap(model.PriceRule)
 	input, err = json.Marshal(params)
 	if err != nil {
@@ -718,14 +868,26 @@ func (s *TaskService) Retry(ctx context.Context, taskNo string) error {
 		if lockedStatus != "failed" {
 			return errors.New("仅失败任务可重试")
 		}
-		tag, err := tx.Exec(ctx, `UPDATE tasks SET status='pending', estimated_cost=$1, actual_cost=0, upstream_task_id=NULL, route_id=NULL, error_code=NULL, error_message=NULL, finished_at=NULL, retry_count=retry_count+1, input=$3, updated_at=now() WHERE task_no=$2 AND status='failed'`, estimated, taskNo, input)
-		if err != nil {
-			return err
+		if !byAdmin && snap != nil {
+			if err := s.entitlements.EnforceConcurrencyTx(ctx, tx, userID, *snap); err != nil {
+				return err
+			}
 		}
-		if tag.RowsAffected() != 1 {
-			return errors.New("仅失败任务可重试")
+		var tagErr error
+		if !byAdmin && snap != nil {
+			tag, err := tx.Exec(ctx, `UPDATE tasks SET status='pending', estimated_cost=$1, actual_cost=0, upstream_task_id=NULL, route_id=NULL, error_code=NULL, error_message=NULL, finished_at=NULL, retry_count=retry_count+1, input=$3, tier_code=$4, tier_snapshot=$5, updated_at=now() WHERE task_no=$2 AND status='failed'`, estimated, taskNo, input, tierCode, snapJSON)
+			tagErr = err
+			if err == nil && tag.RowsAffected() != 1 {
+				return errors.New("仅失败任务可重试")
+			}
+		} else {
+			tag, err := tx.Exec(ctx, `UPDATE tasks SET status='pending', estimated_cost=$1, actual_cost=0, upstream_task_id=NULL, route_id=NULL, error_code=NULL, error_message=NULL, finished_at=NULL, retry_count=retry_count+1, input=$3, updated_at=now() WHERE task_no=$2 AND status='failed'`, estimated, taskNo, input)
+			tagErr = err
+			if err == nil && tag.RowsAffected() != 1 {
+				return errors.New("仅失败任务可重试")
+			}
 		}
-		return nil
+		return tagErr
 	}); err != nil {
 		if errors.Is(err, billing.ErrInsufficientBalance) {
 			return errors.New(billing.InsufficientBalanceMsg)
@@ -733,7 +895,7 @@ func (s *TaskService) Retry(ctx context.Context, taskNo string) error {
 		return err
 	}
 	payload := queue.ImageTaskPayload{TaskNo: taskNo, UserID: userID, ModelID: modelID, ModelCode: modelCode, Input: params}
-	if err := queue.EnqueueImageTask(s.queue, payload); err != nil {
+	if err := queue.EnqueueImageTaskWithPriority(s.queue, payload, priority); err != nil {
 		if cleanupErr := s.FailTask(ctx, taskNo, "QUEUE_ERROR", "Task enqueue failed during retry"); cleanupErr != nil {
 			return fmt.Errorf("任务重试入队失败: %v；回滚冻结额度失败: %w", err, cleanupErr)
 		}

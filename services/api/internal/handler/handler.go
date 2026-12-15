@@ -65,6 +65,7 @@ type Handler struct {
 	canvases      *service.CanvasService
 	subscriptions *service.SubscriptionService
 	partners      *service.PartnerService
+	entitlements  *service.EntitlementService
 	i18nBackfill  atomic.Bool
 	i18nUIWrite   sync.Mutex
 	documentCache documentTextCache
@@ -201,6 +202,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.GET("/recharge/records", h.ListRechargeRecords)
 			auth.POST("/recharge/card", h.RedeemCard)
 			auth.POST("/payment/orders", h.CreatePaymentOrder)
+			auth.GET("/me/entitlements", h.GetMyEntitlements)
 			auth.GET("/subscriptions/me", h.GetMySubscription)
 			auth.POST("/subscriptions/orders", h.CreateSubscriptionOrder)
 			auth.POST("/subscriptions/upgrade-orders", h.CreateSubscriptionUpgradeOrder)
@@ -349,6 +351,9 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.GET("/payment-packages", h.AdminListPaymentPackages)
 			adm.GET("/subscription-plans", h.AdminListSubscriptionPlans)
 			adm.POST("/subscription-plans", superAdminOnly, h.AdminUpsertSubscriptionPlan)
+			adm.GET("/users/:id/entitlements", h.AdminGetUserEntitlements)
+			adm.PUT("/users/:id/tier-override", h.AdminSetUserTierOverride)
+			adm.DELETE("/users/:id/tier-override", h.AdminClearUserTierOverride)
 			adm.GET("/subscriptions", h.AdminListSubscriptions)
 			adm.GET("/subscriptions/:id", h.AdminGetSubscription)
 			adm.GET("/partners", h.AdminListPartners)
@@ -2428,7 +2433,7 @@ func (h *Handler) CreateTask(c *gin.Context) {
 	}
 	task, err := h.tasks.Create(c.Request.Context(), c.GetInt64("user_id"), input)
 	if err != nil {
-		util.BadRequest(c, err.Error())
+		writeTierOrBadRequest(c, err)
 		return
 	}
 	util.Created(c, task)

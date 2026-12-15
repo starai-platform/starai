@@ -5,8 +5,10 @@ import { X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
 import {
+  entitlementHasWatermark,
   formatPlanAmount,
   formatPlanTime,
+  modelAccessText,
   termPrice,
   type PaymentConfig,
   type PlanOrder,
@@ -49,6 +51,35 @@ export function SubscriptionConfirm({
   let title: string;
   let rows: Array<[string, string]>;
   const notes: string[] = [];
+  const entitlementRows = (plan: SubscriptionPlan): Array<[string, string]> => {
+    const ent = plan.entitlements;
+    if (!ent) return [];
+    return [
+      [td("tier.compare.resolution", "最高分辨率"), ent.max_resolution || "—"],
+      [
+        td("tier.compare.watermark", "水印"),
+        entitlementHasWatermark(ent) ? td("tier.plan.withWatermark", "作品含水印") : td("tier.plan.noWatermark", "无水印下载"),
+      ],
+      [
+        td("tier.compare.commercial", "商用"),
+        ent.commercial_use ? td("tier.badge.commercial", "可商用") : td("tier.badge.nonCommercial", "仅限个人非商业用途"),
+      ],
+      [td("tier.compare.concurrency", "同时任务"), String(ent.max_concurrent_jobs ?? "—")],
+      [
+        td("tier.compare.priority", "排队"),
+        ent.queue_priority === "high"
+          ? td("tier.plan.priorityHigh", "排队优先级：优先处理")
+          : td("tier.plan.priorityNormal", "排队优先级：普通"),
+      ],
+      [
+        td("tier.compare.models", "可用型号"),
+        modelAccessText(ent.allowed_model_codes, {
+          all: td("tier.plan.modelsAll", "全部型号可用"),
+          limited: (list) => td("tier.plan.modelsLimited", "可用型号：{codes}", { codes: list }),
+        }),
+      ],
+    ];
+  };
   if (target.kind === "buy") {
     const price = termPrice(target.plan, target.term);
     if (price == null) return null;
@@ -73,6 +104,7 @@ export function SubscriptionConfirm({
           ? td("subscription.confirm.grantYear", "第 1 个月付款后立即发放，之后每个月开始时自动发放")
           : td("subscription.confirm.grantMonth", "付款后立即发放"),
       ],
+      ...entitlementRows(target.plan),
     ];
     notes.push(td("subscription.confirm.noAutoRenew", "不会自动续费，到期后需要再次购买；到期前 3 天会发送站内提醒。"));
     notes.push(td("subscription.confirm.creditsNote", "套餐算力当月有效，不结转到下个月，并且优先于其他算力使用。"));
@@ -97,6 +129,7 @@ export function SubscriptionConfirm({
         }),
       ]);
     }
+    rows.push(...entitlementRows(target.plan));
     notes.push(td("subscription.confirm.upgradeNote", "升级立即生效：按剩余月数补差价，当月补发两档的算力差额；已排队的其他购买不受影响。"));
   }
   notes.push(td("subscription.confirm.noRefund", "付款后立即生效，不支持取消或退款。"));

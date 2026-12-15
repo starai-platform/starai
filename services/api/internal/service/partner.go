@@ -382,7 +382,9 @@ func setRateTx(ctx context.Context, tx pgx.Tx, partnerID int64, oldBP, newBP int
 
 // StopPartner stops a partner: its codes stop working and its invites are revoked. A
 // violation stop also cancels its unsettled commissions. Stopping a level-1 partner stops
-// its level-2 partners with the same type.
+// its level-2 partners with the same type. A level-1 violation stop also upgrades any
+// already-stopped level-2 children (e.g. previously normal-stopped) to violation and
+// cancels their pending commissions (BUG-02).
 func (s *PartnerService) StopPartner(ctx context.Context, partnerID int64, stopType string) error {
 	if stopType != PartnerStopNormal && stopType != PartnerStopViolation {
 		return partnerErr("停用类型只能是正常停用或违规停用")
@@ -401,7 +403,14 @@ func (s *PartnerService) StopPartner(ctx context.Context, partnerID int64, stopT
 	}
 	ids := []int64{p.ID}
 	if p.Level == 1 {
-		rows, err := tx.Query(ctx, `SELECT id FROM partners WHERE parent_id=$1 AND status='active' FOR UPDATE`, p.ID)
+		// Normal stop only cascades still-active children. Violation must also cover
+		// children that were already stopped, otherwise their pending commissions and
+		// balance stay unfrozen.
+		childSQL := `SELECT id FROM partners WHERE parent_id=$1 AND status='active' ORDER BY id FOR UPDATE`
+		if stopType == PartnerStopViolation {
+			childSQL = `SELECT id FROM partners WHERE parent_id=$1 ORDER BY id FOR UPDATE`
+		}
+		rows, err := tx.Query(ctx, childSQL, p.ID)
 		if err != nil {
 			return err
 		}

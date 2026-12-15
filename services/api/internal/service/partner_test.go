@@ -189,6 +189,59 @@ func TestPartnerStopCascade(t *testing.T) {
 	wantUserError(t, err)
 }
 
+// TestPartnerViolationCoversPreviouslyNormalStoppedSub reproduces BUG-02: a level-1
+// violation stop must upgrade already normal-stopped level-2 partners and cancel their
+// pending commissions so they cannot settle into balance.
+func TestPartnerViolationCoversPreviouslyNormalStoppedSub(t *testing.T) {
+	e := newPartnerEnv(t)
+	e.withSettings(1, false)
+	a, _ := e.top(3000)
+	b := e.sub(a, 1500)
+	u := e.attributed(b)
+	o := e.mockRecharge(u, 100) // L2 share 15.00 pending
+	e.earnedAt(o, futureDay(time.November, 5, 10))
+
+	if err := e.svc.StopPartner(e.ctx, b, PartnerStopNormal); err != nil {
+		t.Fatal(err)
+	}
+	var stopType string
+	e.pool.QueryRow(e.ctx, `SELECT stop_type FROM partners WHERE id=$1`, b).Scan(&stopType)
+	if stopType != PartnerStopNormal {
+		t.Fatalf("precondition stop_type=%s", stopType)
+	}
+
+	if err := e.svc.StopPartner(e.ctx, a, PartnerStopViolation); err != nil {
+		t.Fatal(err)
+	}
+	var bStatus, bStop string
+	var pending int
+	e.pool.QueryRow(e.ctx, `SELECT status, stop_type FROM partners WHERE id=$1`, b).Scan(&bStatus, &bStop)
+	e.pool.QueryRow(e.ctx, `SELECT count(*) FROM partner_commissions WHERE partner_id=$1 AND status='pending'`, b).Scan(&pending)
+	if bStatus != "stopped" || bStop != PartnerStopViolation || pending != 0 {
+		t.Fatalf("after L1 violation: status=%s stop=%s pending=%d", bStatus, bStop, pending)
+	}
+	row, err := loadPartner(e.ctx, e.pool, b, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dto, err := e.svc.balanceOf(e.ctx, row, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dto.Frozen {
+		t.Fatal("expected frozen after upgraded violation")
+	}
+
+	e.clock = futureDay(time.December, 15, 2)
+	e.run()
+	if e.balance(b) != 0 {
+		t.Fatalf("previously normal-stopped L2 must not credit after L1 violation, balance=%d", e.balance(b))
+	}
+	if st, ok := e.statements(b)[futureDay(time.November, 1, 0).Format("2006-01")]; ok && st.Status == "posted" && st.Settlement > 0 {
+		t.Fatalf("must not post positive settlement for upgraded violation sub: %+v", st)
+	}
+}
+
 func TestNormalizePartnerCode(t *testing.T) {
 	cases := map[string]bool{"zhang888": true, " LIVE01 ": true, "123456": false, "ABC": false, "ABCDEFGHIJKLMNOPQ": false, "AB-12": false}
 	for in, want := range cases {

@@ -198,6 +198,52 @@ func TestSettlementViolationWithheld(t *testing.T) {
 	}
 }
 
+// TestSettlementConcurrentWithRefund reproduces BUG-01: a partial refund racing the
+// monthly settlement must keep the partner's economic position at the post-refund net
+// (18.00 on a 30.00 share after refunding 40 of 100), never the pre-refund 30.00 with no clawback.
+func TestSettlementConcurrentWithRefund(t *testing.T) {
+	const attempts = 8
+	for i := 0; i < attempts; i++ {
+		e := newPartnerEnv(t)
+		e.withSettings(1, false)
+		a, _ := e.top(3000)
+		u := e.attributed(a)
+		o := e.mockRecharge(u, 100) // pending commission 30.00
+		e.earnedAt(o, futureDay(time.November, 10, 12))
+		e.clock = futureDay(time.December, 15, 1)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := e.svc.RegisterRefund(e.ctx, o, 40, 0, "race"); err != nil {
+				t.Errorf("attempt %d refund: %v", i, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := e.svc.RunSettlement(e.ctx); err != nil {
+				t.Errorf("attempt %d settle: %v", i, err)
+			}
+		}()
+		wg.Wait()
+
+		bal := e.balance(a)
+		var pendingNet, clawbackOpen int64
+		e.pool.QueryRow(e.ctx, `
+			SELECT COALESCE(ROUND(SUM(amount - refunded_amount)*100),0)::bigint
+			FROM partner_commissions WHERE partner_id=$1 AND order_no=$2 AND status='pending'`, a, o).Scan(&pendingNet)
+		e.pool.QueryRow(e.ctx, `
+			SELECT COALESCE(ROUND(SUM(amount)*100),0)::bigint FROM partner_adjustments
+			WHERE partner_id=$1 AND order_no=$2 AND kind='clawback' AND statement_id IS NULL`, a, o).Scan(&clawbackOpen)
+		economic := bal + clawbackOpen + pendingNet
+		if economic != 1800 {
+			t.Fatalf("attempt %d economic=%d (bal=%d clawbackOpen=%d pendingNet=%d), want 1800",
+				i, economic, bal, clawbackOpen, pendingNet)
+		}
+	}
+}
+
 func TestPartnerSettingsValidation(t *testing.T) {
 	e := newPartnerEnv(t)
 	_, err := e.svc.UpdateSettings(e.ctx, PartnerSettings{DefaultRateBP: 3000, SettlementDay: 29})

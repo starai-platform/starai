@@ -88,6 +88,12 @@ func (s *PartnerService) settlePartner(ctx context.Context, partnerID int64, per
 	if exists {
 		return false, nil
 	}
+	// Lock pending commissions and open adjustments before summing so a concurrent
+	// RegisterRefund cannot change refunded_amount (or mark settled shares) after we
+	// compute the statement total but before we mark rows settled (BUG-01).
+	if err := lockPartnerSettlementRows(ctx, tx, partnerID, cutoff, now); err != nil {
+		return false, err
+	}
 	var commissions, clawbacks, manual int64
 	var nCommissions, nAdjustments int
 	if err := tx.QueryRow(ctx, `
@@ -135,6 +141,29 @@ func (s *PartnerService) settlePartner(ctx context.Context, partnerID int64, per
 		}
 	}
 	return true, tx.Commit(ctx)
+}
+
+func lockPartnerSettlementRows(ctx context.Context, tx pgx.Tx, partnerID int64, cutoff, now time.Time) error {
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM partner_commissions
+		WHERE partner_id=$1 AND status='pending' AND earned_at < $2
+		ORDER BY id FOR UPDATE`, partnerID, cutoff)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, `
+		SELECT id FROM partner_adjustments
+		WHERE partner_id=$1 AND statement_id IS NULL AND created_at <= $2
+		ORDER BY id FOR UPDATE`, partnerID, now)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
 }
 
 func postStatementTx(ctx context.Context, tx pgx.Tx, stmtID, partnerID, settleCents int64, period, now time.Time, adminID *int64) error {

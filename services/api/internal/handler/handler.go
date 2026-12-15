@@ -470,8 +470,12 @@ func (h *Handler) Register(c *gin.Context) {
 		return
 	}
 	result, err := h.auth.Register(service.WithClientIP(c.Request.Context(), c.ClientIP()), req.Email, req.Password, req.Nickname, req.ReferralCode)
-	if err == service.ErrUserExists {
+	if errors.Is(err, service.ErrUserExists) {
 		util.Fail(c, 409, 409, "用户已存在")
+		return
+	}
+	if errors.Is(err, service.ErrInvalidReferralCode) {
+		util.BadRequest(c, err.Error())
 		return
 	}
 	if err != nil {

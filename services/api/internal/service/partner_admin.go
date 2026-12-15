@@ -68,13 +68,13 @@ func (s *PartnerService) AdminListPartners(ctx context.Context, f AdminPartnerFi
 		SELECT p.id,
 		  (SELECT count(*) FROM partner_codes WHERE partner_id=p.id),
 		  (SELECT count(*) FROM partners c WHERE c.parent_id=p.id),
-		  (SELECT count(*) FROM partner_attributions WHERE partner_id=p.id),
-		  COALESCE((SELECT SUM(o.amount) FROM orders o JOIN partner_attributions a ON a.user_id=o.user_id WHERE a.partner_id=p.id AND o.status='paid'),0)::float8
-		   - COALESCE((SELECT SUM(r.amount) FROM partner_order_refunds r JOIN orders o ON o.order_no=r.order_no JOIN partner_attributions a ON a.user_id=o.user_id WHERE a.partner_id=p.id),0)::float8,
+		  (SELECT count(*) FROM partner_attributions a WHERE a.partner_id=p.id OR EXISTS (SELECT 1 FROM partners c WHERE c.id=a.partner_id AND c.parent_id=p.id)),
+		  COALESCE((SELECT SUM(o.amount) FROM orders o JOIN partner_attributions a ON a.user_id=o.user_id WHERE (a.partner_id=p.id OR EXISTS (SELECT 1 FROM partners c WHERE c.id=a.partner_id AND c.parent_id=p.id)) AND o.status='paid'),0)::float8
+		   - COALESCE((SELECT SUM(r.amount) FROM partner_order_refunds r JOIN orders o ON o.order_no=r.order_no JOIN partner_attributions a ON a.user_id=o.user_id WHERE (a.partner_id=p.id OR EXISTS (SELECT 1 FROM partners c WHERE c.id=a.partner_id AND c.parent_id=p.id))),0)::float8,
 		  COALESCE((SELECT SUM(amount - refunded_amount) FROM partner_commissions WHERE partner_id=p.id AND status<>'cancelled'),0)::float8
 		   + COALESCE((SELECT SUM(amount) FROM partner_adjustments WHERE partner_id=p.id AND kind='clawback'),0)::float8,
 		  COALESCE((SELECT balance FROM partner_balances WHERE partner_id=p.id),0)::float8,
-		  (SELECT count(*) FROM partner_attributions WHERE partner_id=p.id AND flagged)
+		  (SELECT count(*) FROM partner_attributions a WHERE (a.partner_id=p.id OR EXISTS (SELECT 1 FROM partners c WHERE c.id=a.partner_id AND c.parent_id=p.id)) AND a.flagged)
 		FROM partners p WHERE `+cond+` ORDER BY p.created_at DESC, p.id DESC LIMIT $`+itoa(len(args)-1)+` OFFSET $`+itoa(len(args)), args...)
 	if err != nil {
 		return nil, 0, err
@@ -208,15 +208,36 @@ func (s *PartnerService) AdminStats(ctx context.Context, publicID string, r Stat
 	return s.statsOf(ctx, p, r, granularity, true)
 }
 
-func (s *PartnerService) AdminCommissions(ctx context.Context, partnerPublicID, status, orderNo string, page, pageSize int) ([]PartnerCommissionDTO, int, error) {
-	f := CommissionFilter{Status: status, OrderNo: orderNo, Page: page, PageSize: pageSize}
-	if partnerPublicID != "" {
-		p, err := s.adminPartner(ctx, partnerPublicID)
-		if err != nil {
-			return nil, 0, err
-		}
-		f.PartnerIDs = []int64{p.ID}
+// resolveAdminPartnerIDs matches either an exact partner public_id or a fuzzy partner name.
+// Returning an empty non-nil slice causes ANY($1) to match zero rows cleanly.
+func (s *PartnerService) resolveAdminPartnerIDs(ctx context.Context, query string) ([]int64, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
 	}
+	rows, err := s.db.Query(ctx, `SELECT id FROM partners WHERE public_id = $1 OR name ILIKE '%'||$1||'%'`, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *PartnerService) AdminCommissions(ctx context.Context, partnerQuery, status, orderNo string, page, pageSize int) ([]PartnerCommissionDTO, int, error) {
+	f := CommissionFilter{Status: status, OrderNo: orderNo, Page: page, PageSize: pageSize}
+	ids, err := s.resolveAdminPartnerIDs(ctx, partnerQuery)
+	if err != nil {
+		return nil, 0, err
+	}
+	f.PartnerIDs = ids
 	return s.listCommissions(ctx, f, true)
 }
 
@@ -252,15 +273,13 @@ func (s *PartnerService) AdminOrderRefunds(ctx context.Context, orderNo string) 
 	return amount, out, rows.Err()
 }
 
-func (s *PartnerService) AdminStatements(ctx context.Context, partnerPublicID, status, period string, page, pageSize int) ([]PartnerStatementDTO, int, error) {
+func (s *PartnerService) AdminStatements(ctx context.Context, partnerQuery, status, period string, page, pageSize int) ([]PartnerStatementDTO, int, error) {
 	f := StatementFilter{Status: status, Period: strings.TrimSpace(period), Page: page, PageSize: pageSize}
-	if partnerPublicID != "" {
-		p, err := s.adminPartner(ctx, partnerPublicID)
-		if err != nil {
-			return nil, 0, err
-		}
-		f.PartnerIDs = []int64{p.ID}
+	ids, err := s.resolveAdminPartnerIDs(ctx, partnerQuery)
+	if err != nil {
+		return nil, 0, err
 	}
+	f.PartnerIDs = ids
 	return s.listStatements(ctx, f)
 }
 

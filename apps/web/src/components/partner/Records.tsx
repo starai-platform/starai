@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
-import { Badge, Card, Modal, Pager, Table, linkBtnCls } from "./ui";
-import { shortTime, usd, type Paged, type PartnerBalance, type PartnerStatement, type PartnerUser, type StatementDetail } from "./types";
+import { Badge, Card, Modal, Pager, Table, inputCls, linkBtnCls } from "./ui";
+import { shortTime, usd, type Paged, type PartnerBalance, type PartnerCommission, type PartnerStatement, type PartnerUser, type StatementDetail } from "./types";
 
 function useErrorText() {
   const { td } = useI18n();
@@ -58,6 +58,92 @@ const ORDER_TYPES: Record<string, [string, string]> = {
   plan: ["partner.orderType.plan", "套餐购买"],
   plan_upgrade: ["partner.orderType.upgrade", "套餐升级"],
 };
+
+function CommissionStatus({ status }: { status: string }) {
+  const { td } = useI18n();
+  if (status === "settled") return <Badge tone="green">{td("partner.commission.settled", "已结算")}</Badge>;
+  if (status === "cancelled") return <Badge tone="gray">{td("partner.commission.cancelled", "已取消")}</Badge>;
+  return <Badge tone="amber">{td("partner.commission.pending", "未结算")}</Badge>;
+}
+
+/** Commission lines (unsettled, settled, cancelled) of `target`. */
+export function Commissions({ target }: { target: string }) {
+  const { td, locale } = useI18n();
+  const errorText = useErrorText();
+  const [page, setPage] = useState(1);
+  const [status, setStatus] = useState("");
+  const [data, setData] = useState<Paged<PartnerCommission> | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => setPage(1), [target, status]);
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams({ page: String(page), page_size: "20" });
+    if (target) params.set("partner", target);
+    if (status) params.set("status", status);
+    api<Paged<PartnerCommission>>(`/api/partner/commissions?${params}`)
+      .then((d) => {
+        if (!active) return;
+        setData(d);
+        setError("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(errorText(err));
+      });
+    return () => {
+      active = false;
+    };
+  }, [page, target, status]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Card
+      title={td("partner.tab.commissions", "分成明细")}
+      actions={
+        <select className={inputCls} value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">{td("partner.commission.allStatus", "全部状态")}</option>
+          <option value="pending">{td("partner.commission.pending", "未结算")}</option>
+          <option value="settled">{td("partner.commission.settled", "已结算")}</option>
+          <option value="cancelled">{td("partner.commission.cancelled", "已取消")}</option>
+        </select>
+      }
+    >
+      {error && <p className="mb-3 text-sm text-red-500">{error}</p>}
+      <Table
+        head={[
+          td("partner.paidAt", "付款时间"),
+          td("partner.orderNo", "订单号"),
+          td("partner.user", "用户"),
+          td("partner.shareLevel", "份额"),
+          td("partner.orderType", "订单类型"),
+          td("partner.orderAmount", "订单金额"),
+          td("partner.rate", "分成比例"),
+          td("partner.commission", "分成"),
+          td("partner.refunded", "已冲减"),
+          td("partner.net", "净额"),
+          td("partner.status", "状态"),
+          td("partner.statementId", "对账单"),
+        ]}
+        rows={(data?.items || []).map((c) => {
+          const [key, fallback] = ORDER_TYPES[c.order_type] || [c.order_type, c.order_type];
+          return [
+            shortTime(c.earned_at, locale),
+            <span key="o" className="font-mono">{c.order_no}</span>,
+            c.user,
+            c.share_level === 1 ? td("partner.level1Short", "一级") : td("partner.level2Short", "二级"),
+            td(key, fallback),
+            usd(c.order_amount),
+            `${c.rate_percent}%`,
+            usd(c.amount),
+            usd(c.refunded),
+            usd(c.net),
+            <CommissionStatus key="s" status={c.status} />,
+            c.statement_id ? <span key="st" className="font-mono text-xs">{c.statement_id}</span> : "--",
+          ];
+        })}
+      />
+      {data && <Pager page={page} pageSize={data.page_size} total={data.total} onPage={setPage} />}
+    </Card>
+  );
+}
 
 export function StatementView({ detail }: { detail: StatementDetail }) {
   const { td, locale } = useI18n();

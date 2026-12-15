@@ -11,7 +11,7 @@ export default function PartnersPage() {
   const [items, setItems] = useState<AdminPartner[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [level, setLevel] = useState("1");
+  const [level, setLevel] = useState("");
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");

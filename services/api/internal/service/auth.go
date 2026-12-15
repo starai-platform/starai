@@ -243,7 +243,7 @@ func (s *AuthService) ResolveReferrer(ctx context.Context, referralCode string) 
 	err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE referral_code=$1 AND status='active'`, code).Scan(&id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errors.New("推荐码无效")
+			return nil, ErrInvalidReferralCode
 		}
 		return nil, err
 	}

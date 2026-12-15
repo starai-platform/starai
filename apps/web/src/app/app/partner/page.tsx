@@ -6,11 +6,11 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { Overview } from "@/components/partner/Overview";
 import { Codes } from "@/components/partner/Codes";
 import { Subs } from "@/components/partner/Subs";
-import { Balance, Statements, Users } from "@/components/partner/Records";
+import { Balance, Commissions, Statements, Users } from "@/components/partner/Records";
 import { Badge, inputCls } from "@/components/partner/ui";
 import type { PartnerDTO, PartnerView } from "@/components/partner/types";
 
-type Tab = "overview" | "codes" | "subs" | "users" | "statements" | "balance";
+type Tab = "overview" | "codes" | "subs" | "users" | "commissions" | "statements" | "balance";
 
 export default function PartnerCenterPage() {
   const { td } = useI18n();
@@ -48,11 +48,12 @@ export default function PartnerCenterPage() {
     ["codes", td("partner.tab.codes", "推广码")],
     ...(isTop ? ([["subs", td("partner.tab.subs", "二级代理")]] as [Tab, string][]) : []),
     ["users", td("partner.tab.users", "用户")],
+    ["commissions", td("partner.tab.commissions", "分成明细")],
     ["statements", td("partner.tab.statements", "对账单")],
     ["balance", td("partner.tab.balance", "佣金余额")],
   ];
-  const showTarget = isTop && subs.length > 0 && (tab === "users" || tab === "statements" || tab === "balance");
-  const effectiveTarget = tab === "users" && target === "all" ? "" : tab === "balance" && target === "all" ? "" : target;
+  const showTarget = isTop && subs.length > 0 && (tab === "users" || tab === "commissions" || tab === "statements" || tab === "balance");
+  const effectiveTarget = (tab === "users" || tab === "commissions" || tab === "balance") && target === "all" ? "" : target;
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
@@ -97,6 +98,7 @@ export default function PartnerCenterPage() {
       {tab === "codes" && <Codes target="" canEdit={view.can_edit} />}
       {tab === "subs" && isTop && <Subs myRate={p.rate_percent} canEdit={view.can_manage} onChanged={loadSubs} />}
       {tab === "users" && <Users target={effectiveTarget} />}
+      {tab === "commissions" && <Commissions target={effectiveTarget} />}
       {tab === "statements" && <Statements target={effectiveTarget} />}
       {tab === "balance" && <Balance target={effectiveTarget} />}
     </div>

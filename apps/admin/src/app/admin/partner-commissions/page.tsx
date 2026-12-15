@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { adminApi } from "@/lib/api";
 import { AdminPagination } from "@/components/AdminPagination";
@@ -11,35 +11,59 @@ export default function PartnerCommissionsPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState("");
+  const [partnerQuery, setPartnerQuery] = useState("");
   const [partner, setPartner] = useState("");
+  const [partnerName, setPartnerName] = useState("");
   const [orderQuery, setOrderQuery] = useState("");
   const [orderNo, setOrderNo] = useState("");
+  const [ready, setReady] = useState(false);
   const [message, setMessage] = useState("");
   const [refundOrder, setRefundOrder] = useState("");
+  const reqIdRef = useRef(0);
   const pageSize = 20;
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    setPartner(q.get("partner") || "");
+    const p = q.get("partner") || "";
+    const pn = q.get("partner_name") || "";
     const o = q.get("order_no") || "";
+    setPartner(p);
+    setPartnerName(pn);
+    setPartnerQuery(pn || p);
     setOrderNo(o);
     setOrderQuery(o);
+    setReady(true);
   }, []);
 
+  const clearPartnerUrl = () => {
+    const u = new URL(window.location.href);
+    u.searchParams.delete("partner");
+    u.searchParams.delete("partner_name");
+    window.history.replaceState(null, "", u.pathname + (u.search ? u.search : ""));
+  };
+
   const load = useCallback(async () => {
+    if (!ready) return;
+    const reqId = ++reqIdRef.current;
     try {
       const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
       if (status) params.set("status", status);
       if (partner) params.set("partner", partner);
       if (orderNo) params.set("order_no", orderNo);
       const r = await adminApi<{ items: Commission[]; total: number }>(`/partner-commissions?${params}`);
-      setItems(r.items || []);
+      if (reqId !== reqIdRef.current) return;
+      const list = r.items || [];
+      setItems(list);
       setTotal(r.total || 0);
+      if (partner && list.length > 0 && partner.startsWith("ptn_")) {
+        setPartnerName((prev) => prev || list[0].partner_name);
+      }
       setMessage("");
     } catch (err) {
+      if (reqId !== reqIdRef.current) return;
       setMessage(err instanceof Error ? err.message : "加载失败");
     }
-  }, [page, status, partner, orderNo]);
+  }, [ready, page, status, partner, orderNo]);
 
   useEffect(() => {
     void load();
@@ -70,6 +94,20 @@ export default function PartnerCommissionsPage() {
           <Search size={14} className="text-gray-400" />
           <input value={orderQuery} onChange={(e) => setOrderQuery(e.target.value)} placeholder="订单号" className="w-56 text-sm outline-none" />
         </form>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const q = partnerQuery.trim();
+            setPage(1);
+            setPartner(q);
+            setPartnerName("");
+            if (!q) clearPartnerUrl();
+          }}
+          className="flex h-10 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3"
+        >
+          <Search size={14} className="text-gray-400" />
+          <input value={partnerQuery} onChange={(e) => setPartnerQuery(e.target.value)} placeholder="代理名称 / ID" className="w-44 text-sm outline-none" />
+        </form>
         <select className={inputCls} value={status} onChange={(e) => { setPage(1); setStatus(e.target.value); }}>
           <option value="">全部状态</option>
           {Object.entries(COMMISSION_STATUS).map(([k, v]) => (
@@ -79,8 +117,18 @@ export default function PartnerCommissionsPage() {
           ))}
         </select>
         {partner && (
-          <button type="button" className={ghostBtn} onClick={() => { setPage(1); setPartner(""); }}>
-            只看代理 {partner} ✕
+          <button
+            type="button"
+            className={ghostBtn}
+            onClick={() => {
+              setPage(1);
+              setPartner("");
+              setPartnerName("");
+              setPartnerQuery("");
+              clearPartnerUrl();
+            }}
+          >
+            只看代理 {partnerName || partner} ✕
           </button>
         )}
       </div>

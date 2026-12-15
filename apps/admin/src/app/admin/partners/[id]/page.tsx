@@ -63,10 +63,10 @@ export default function PartnerDetailPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href={`/admin/partner-commissions?partner=${encodeURIComponent(p.public_id)}`} className={ghostBtn}>
+          <Link href={`/admin/partner-commissions?partner=${encodeURIComponent(p.public_id)}&partner_name=${encodeURIComponent(p.name)}`} className={ghostBtn}>
             分成明细
           </Link>
-          <Link href={`/admin/partner-statements?partner=${encodeURIComponent(p.public_id)}`} className={ghostBtn}>
+          <Link href={`/admin/partner-statements?partner=${encodeURIComponent(p.public_id)}&partner_name=${encodeURIComponent(p.name)}`} className={ghostBtn}>
             对账单
           </Link>
           {active && (

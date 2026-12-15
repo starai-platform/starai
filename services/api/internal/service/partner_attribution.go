@@ -32,7 +32,7 @@ type SignupCode struct {
 	CodeID     int64
 }
 
-var errSignupCodeInvalid = errors.New("推荐码无效")
+var ErrInvalidReferralCode = errors.New("推荐码无效")
 
 // ResolveSignupCode reads a sign-up code. Six digits keep the existing referral rules; a
 // partner code must belong to an active code of an active partner. Anything else is
@@ -51,7 +51,7 @@ func (s *AuthService) ResolveSignupCode(ctx context.Context, raw string) (*Signu
 	}
 	norm, ok := NormalizePartnerCode(code)
 	if !ok {
-		return nil, errSignupCodeInvalid
+		return nil, ErrInvalidReferralCode
 	}
 	sc, err := lookupPartnerCode(ctx, s.db, norm)
 	if err != nil {
@@ -66,7 +66,7 @@ func lookupPartnerCode(ctx context.Context, q partnerQueryer, code string) (*Sig
 		SELECT c.id, c.partner_id FROM partner_codes c JOIN partners p ON p.id = c.partner_id
 		WHERE c.code=$1 AND c.status='active' AND p.status='active'`, code).Scan(&sc.CodeID, &sc.PartnerID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errSignupCodeInvalid
+		return nil, ErrInvalidReferralCode
 	}
 	return sc, err
 }
@@ -164,7 +164,7 @@ func (s *PartnerService) Backfill(ctx context.Context, userID int64, raw string)
 		return err
 	}
 	sc, err := lookupPartnerCode(ctx, tx, norm)
-	if errors.Is(err, errSignupCodeInvalid) {
+	if errors.Is(err, ErrInvalidReferralCode) {
 		return partnerErr("推广码无效")
 	}
 	if err != nil {

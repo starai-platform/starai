@@ -33,5 +33,13 @@
 
 ## 发布
 
-- Git：提交并推送 `feature_agent_program`  
-- 测试机：`docker compose` 重建 `admin` + `web`（API 无改动可不重建）
+| 项 | 值 |
+|---|---|
+| 本地提交 | `7abc23b`（已推 `origin/feature_agent_program`） |
+| 测试机提交 | `e4c0140`（`git am` 应用同一补丁） |
+| 部署 | `docker compose … up -d --build admin web` 已完成 |
+
+## 测试环境复测（2026-12-15）
+
+- D8：打开 `/admin/partners?search=ACC一级` → 输入框预填「ACC一级」，表格仅 1 条「ACC一级李测」  
+- D9：推广中心加载完成后余额 `US$45.00` / 未结算 `US$41.70`；代码路径在数据未返回前显示 `—`（不再伪造成 `US$0.00`）

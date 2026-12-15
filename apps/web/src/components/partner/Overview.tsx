@@ -38,14 +38,22 @@ export function Overview({ view }: { view: PartnerView }) {
   ];
   const figures = (r: StatsRow) => [formatNumber(r.registrations), formatNumber(r.paying_users), usd(r.paid_amount), usd(r.commission)];
   const isTop = view.partner?.level === 1;
+  const pending = "—";
 
   return (
     <div className="space-y-5">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label={td("partner.balance", "佣金余额")} value={usd(balance?.balance)} hint={balance?.frozen ? td("partner.frozen", "余额已冻结") : undefined} />
-        <Stat label={td("partner.unsettled", "未结算")} value={usd(balance?.unsettled)} />
-        <Stat label={td("partner.registrations", "注册数")} value={formatNumber(stats?.totals.registrations || 0)} />
-        <Stat label={td("partner.commission", "分成")} value={usd(stats?.totals.commission)} />
+        <Stat
+          label={td("partner.balance", "佣金余额")}
+          value={balance ? usd(balance.balance) : pending}
+          hint={balance?.frozen ? td("partner.frozen", "余额已冻结") : undefined}
+        />
+        <Stat label={td("partner.unsettled", "未结算")} value={balance ? usd(balance.unsettled) : pending} />
+        <Stat
+          label={td("partner.registrations", "注册数")}
+          value={stats ? formatNumber(stats.totals.registrations || 0) : pending}
+        />
+        <Stat label={td("partner.commission", "分成")} value={stats ? usd(stats.totals.commission) : pending} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

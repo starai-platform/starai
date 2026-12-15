@@ -259,12 +259,12 @@ export function Balance({ target }: { target: string }) {
       <div className="mb-4 flex flex-wrap gap-6">
         <div>
           <div className="text-xs text-gray-500">{td("partner.balance", "佣金余额")}</div>
-          <div className="text-2xl font-semibold tabular-nums">{usd(data?.balance)}</div>
+          <div className="text-2xl font-semibold tabular-nums">{data ? usd(data.balance) : "—"}</div>
           {data?.frozen && <div className="text-xs text-red-500">{td("partner.frozen", "余额已冻结")}</div>}
         </div>
         <div>
           <div className="text-xs text-gray-500">{td("partner.unsettled", "未结算")}</div>
-          <div className="text-2xl font-semibold tabular-nums text-gray-500">{usd(data?.unsettled)}</div>
+          <div className="text-2xl font-semibold tabular-nums text-gray-500">{data ? usd(data.unsettled) : "—"}</div>
         </div>
       </div>
       <p className="mb-4 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">

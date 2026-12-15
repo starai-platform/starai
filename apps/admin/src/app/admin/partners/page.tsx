@@ -15,11 +15,42 @@ export default function PartnersPage() {
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
+  const [ready, setReady] = useState(false);
   const [message, setMessage] = useState("");
   const [creating, setCreating] = useState(false);
   const pageSize = 20;
 
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const s = q.get("search") || "";
+    const lv = q.get("level") || "";
+    const st = q.get("status") || "";
+    const pg = Number(q.get("page") || "1");
+    setQuery(s);
+    setSearch(s);
+    setLevel(lv === "1" || lv === "2" ? lv : "");
+    setStatus(st === "active" || st === "stopped" ? st : "");
+    if (Number.isFinite(pg) && pg > 1) setPage(pg);
+    setReady(true);
+  }, []);
+
+  const syncUrl = useCallback((next: { page: number; level: string; status: string; search: string }) => {
+    const u = new URL(window.location.href);
+    const params = u.searchParams;
+    if (next.search) params.set("search", next.search);
+    else params.delete("search");
+    if (next.level) params.set("level", next.level);
+    else params.delete("level");
+    if (next.status) params.set("status", next.status);
+    else params.delete("status");
+    if (next.page > 1) params.set("page", String(next.page));
+    else params.delete("page");
+    const qs = params.toString();
+    window.history.replaceState(null, "", u.pathname + (qs ? `?${qs}` : ""));
+  }, []);
+
   const load = useCallback(async () => {
+    if (!ready) return;
     try {
       const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
       if (level) params.set("level", level);
@@ -32,11 +63,16 @@ export default function PartnersPage() {
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "加载失败");
     }
-  }, [page, level, status, search]);
+  }, [ready, page, level, status, search]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!ready) return;
+    syncUrl({ page, level, status, search });
+  }, [ready, page, level, status, search, syncUrl]);
 
   return (
     <div className="space-y-5">

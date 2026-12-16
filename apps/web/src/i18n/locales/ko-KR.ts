@@ -1253,7 +1253,26 @@ Object.assign(dictionary, {
   "menu.partnerDesc": "추천 코드, 하위 파트너, 정산서, 수수료",
   "partner.orderType.recharge": "충전",
   "partner.orderType.plan": "요금제 구매",
-  "partner.orderType.upgrade": "요금제 업그레이드"
+  "partner.orderType.upgrade": "요금제 업그레이드",
+  "tier.name.free": "무료",
+  "tier.name.recharge": "충전 사용자",
+  "tier.compare.item": "혜택",
+  "tier.compare.resolution": "최대 해상도",
+  "tier.compare.watermark": "워터마크",
+  "tier.compare.commercial": "상업적 이용",
+  "tier.compare.concurrency": "동시 작업",
+  "tier.compare.priority": "대기열 우선순위",
+  "tier.compare.models": "사용 가능 모델",
+  "tier.badge.commercial": "상업적 이용 가능",
+  "tier.badge.nonCommercial": "개인 비상업적 용도만 가능",
+  "tier.plan.withWatermark": "출력물에 워터마크 포함",
+  "tier.plan.noWatermark": "워터마크 없이 다운로드",
+  "tier.plan.modelsAll": "모든 모델 사용 가능",
+  "tier.plan.modelsLimited": "사용 가능 모델: {codes}",
+  "tier.plan.maxResolution": "최대 해상도: {resolution}",
+  "tier.plan.concurrency": "동시 진행 작업 수: {count}",
+  "tier.plan.priorityHigh": "대기열 우선순위: 우선 처리",
+  "tier.plan.priorityNormal": "대기열 우선순위: 일반"
 });
 
 export default dictionary;

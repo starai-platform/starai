@@ -1253,7 +1253,26 @@ Object.assign(dictionary, {
   "menu.partnerDesc": "紹介コード・二次パートナー・明細・報酬",
   "partner.orderType.recharge": "チャージ",
   "partner.orderType.plan": "プラン購入",
-  "partner.orderType.upgrade": "プランのアップグレード"
+  "partner.orderType.upgrade": "プランのアップグレード",
+  "tier.name.free": "無料",
+  "tier.name.recharge": "チャージユーザー",
+  "tier.compare.item": "特典",
+  "tier.compare.resolution": "最大解像度",
+  "tier.compare.watermark": "透かし",
+  "tier.compare.commercial": "商用利用",
+  "tier.compare.concurrency": "同時実行数",
+  "tier.compare.priority": "キュー優先度",
+  "tier.compare.models": "利用可能モデル",
+  "tier.badge.commercial": "商用利用可",
+  "tier.badge.nonCommercial": "個人の非商用利用のみ",
+  "tier.plan.withWatermark": "作品に透かしあり",
+  "tier.plan.noWatermark": "透かしなしでダウンロード",
+  "tier.plan.modelsAll": "全モデル利用可能",
+  "tier.plan.modelsLimited": "利用可能モデル：{codes}",
+  "tier.plan.maxResolution": "最大解像度：{resolution}",
+  "tier.plan.concurrency": "同時実行タスク数：{count}",
+  "tier.plan.priorityHigh": "キュー優先度：優先処理",
+  "tier.plan.priorityNormal": "キュー優先度：通常"
 });
 
 export default dictionary;

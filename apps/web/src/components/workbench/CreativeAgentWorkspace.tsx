@@ -1384,7 +1384,7 @@ export function CreativeAgentWorkspace({
               <div className="mt-3 grid w-full max-w-sm grid-cols-2 gap-1.5">
                 {HOT_PROMPTS.map((item) => <button key={item} type="button" onClick={() => setPrompt(ts(item))} className="min-h-9 rounded-xl border border-gray-200 bg-white/70 px-2 py-1.5 text-xs leading-4 text-gray-600 transition active:scale-[.98] dark:border-white/10 dark:bg-white/5 dark:text-gray-300">{ts(item)}</button>)}
               </div>
-              <button type="button" onClick={() => setPrompt(ts(HOT_PROMPTS[activeFeature] || HOT_PROMPTS[0]))} className="mt-3 flex w-full max-w-sm items-center gap-3 rounded-xl border border-cyan-200/70 bg-white/75 p-3 text-left shadow-sm backdrop-blur transition active:scale-[.98] dark:border-cyan-400/20 dark:bg-white/[0.05]" aria-label={`${ts("快捷创作")}：${ts(activeMobileFeature.title)}`}>
+              <button type="button" onClick={() => setActiveFeature((current) => (current + 1) % CREATIVE_FEATURES.length)} className="mt-3 flex w-full max-w-sm items-center gap-3 rounded-xl border border-cyan-200/70 bg-white/75 p-3 text-left shadow-sm backdrop-blur transition active:scale-[.98] dark:border-cyan-400/20 dark:bg-white/[0.05]" aria-label={`${ts("快捷创作")}：${ts(activeMobileFeature.title)}`}>
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary"><ActiveMobileFeatureIcon size={20} /></div>
                   <div className="min-w-0 flex-1">
                     <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">{ts(activeMobileFeature.title)}</h2>
@@ -1403,7 +1403,6 @@ export function CreativeAgentWorkspace({
               activeIndex={activeFeature}
               onSelect={(index) => {
                 setActiveFeature(index);
-                setPrompt((current) => appendSuggestion(current, ts(HOT_PROMPTS[index] || "")));
               }}
               onPickTag={(index) => setPrompt((current) => appendSuggestion(current, ts(HOT_PROMPTS[index] || "")))}
               theme={AGENT_THEMES.comic}

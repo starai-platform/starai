@@ -130,7 +130,8 @@ func (h *Handler) CreateSubscriptionOrder(c *gin.Context) {
 		return
 	}
 	userID := c.GetInt64("user_id")
-	order, err := h.subscriptions.CreatePlanOrder(c.Request.Context(), userID, req.PlanCode, strings.TrimSpace(req.Term), mock, requestSiteBase(c))
+	payCtx := service.WithPaymentLocale(c.Request.Context(), requestContentLocale(c))
+	order, err := h.subscriptions.CreatePlanOrder(payCtx, userID, req.PlanCode, strings.TrimSpace(req.Term), mock, requestSiteBase(c))
 	if err != nil {
 		util.BadRequest(c, err.Error())
 		return
@@ -159,7 +160,8 @@ func (h *Handler) CreateSubscriptionUpgradeOrder(c *gin.Context) {
 		return
 	}
 	userID := c.GetInt64("user_id")
-	order, err := h.subscriptions.CreateUpgradeOrder(c.Request.Context(), userID, req.PlanCode, mock, requestSiteBase(c))
+	payCtx := service.WithPaymentLocale(c.Request.Context(), requestContentLocale(c))
+	order, err := h.subscriptions.CreateUpgradeOrder(payCtx, userID, req.PlanCode, mock, requestSiteBase(c))
 	if err != nil {
 		util.BadRequest(c, err.Error())
 		return

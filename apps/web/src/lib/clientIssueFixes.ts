@@ -41,9 +41,9 @@ export function displayTokenCurrency(currency?: string) {
   return value;
 }
 
-export function formatTokenAmount(currency: string | undefined, amount: string) {
+export function formatTokenAmount(currency: string | undefined, amount: string, computeLabel = "算力") {
   const display = displayTokenCurrency(currency);
-  return display === "算力" ? `${amount} 算力` : `${display}${amount}`;
+  return display === "算力" ? `${amount} ${computeLabel}` : `${display}${amount}`;
 }
 
 export function upstreamCostToCompute(

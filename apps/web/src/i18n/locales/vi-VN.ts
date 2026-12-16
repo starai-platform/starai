@@ -1253,7 +1253,26 @@ Object.assign(dictionary, {
   "menu.partnerDesc": "Mã giới thiệu, đối tác cấp 2, bảng kê và hoa hồng",
   "partner.orderType.recharge": "Nạp tiền",
   "partner.orderType.plan": "Mua gói",
-  "partner.orderType.upgrade": "Nâng cấp gói"
+  "partner.orderType.upgrade": "Nâng cấp gói",
+  "tier.name.free": "Miễn phí",
+  "tier.name.recharge": "Người dùng nạp tiền",
+  "tier.compare.item": "Quyền lợi",
+  "tier.compare.resolution": "Độ phân giải tối đa",
+  "tier.compare.watermark": "Hình mờ",
+  "tier.compare.commercial": "Thương mại",
+  "tier.compare.concurrency": "Tác vụ đồng thời",
+  "tier.compare.priority": "Hàng đợi",
+  "tier.compare.models": "Mô hình khả dụng",
+  "tier.badge.commercial": "Được dùng thương mại",
+  "tier.badge.nonCommercial": "Chỉ dùng cá nhân phi thương mại",
+  "tier.plan.withWatermark": "Tác phẩm có hình mờ",
+  "tier.plan.noWatermark": "Tải xuống không hình mờ",
+  "tier.plan.modelsAll": "Dùng tất cả mô hình",
+  "tier.plan.modelsLimited": "Mô hình khả dụng: {codes}",
+  "tier.plan.maxResolution": "Độ phân giải tối đa: {resolution}",
+  "tier.plan.concurrency": "Số tác vụ đồng thời: {count}",
+  "tier.plan.priorityHigh": "Ưu tiên hàng đợi: Xử lý ưu tiên",
+  "tier.plan.priorityNormal": "Ưu tiên hàng đợi: Thường"
 });
 
 export default dictionary;

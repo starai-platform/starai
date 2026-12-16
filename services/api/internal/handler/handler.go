@@ -1167,7 +1167,8 @@ func (h *Handler) CreatePaymentOrder(c *gin.Context) {
 			util.BadRequest(c, "不支持的支付渠道")
 			return
 		}
-		order, err = h.payment.CreatePendingPackageOrder(c.Request.Context(), userID, *selectedPackage)
+		payCtx := service.WithPaymentLocale(c.Request.Context(), requestContentLocale(c))
+		order, err = h.payment.CreatePendingPackageOrder(payCtx, userID, *selectedPackage)
 	}
 	if err != nil {
 		util.BadRequest(c, err.Error())

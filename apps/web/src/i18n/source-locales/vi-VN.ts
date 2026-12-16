@@ -528,7 +528,21 @@ const sourceTranslations: Record<string, string> = {
   "模型没有返回内容，请检查模型配置或上游服务。": "Model không trả về nội dung. Vui lòng kiểm tra cấu hình model hoặc dịch vụ thượng nguồn.",
   "对话失败": "Trò chuyện thất bại",
   "当前模型不支持图片理解": "Mô hình này không hỗ trợ hiểu hình ảnh",
-  "个视频": "video"
+  "个视频": "video",
+  "生成音频": "Tạo âm thanh",
+  "统一 API Key": "API Key thống nhất",
+  "平台模型编码": "Mã mô hình nền tảng",
+  "标准 JSON 响应": "Phản hồi JSON chuẩn",
+  "支持图片、视频与音频链路": "Hỗ trợ luồng ảnh, video & âm thanh",
+  "支持视频生成链路": "Hỗ trợ luồng tạo video",
+  "支持图片生成链路": "Hỗ trợ luồng tạo ảnh",
+  "算力 / 秒": "Credit / giây",
+  "算力 / 次": "Credit / lần",
+  "算力 / 张": "Credit / ảnh",
+  "无/有视频输入": "không/có video đầu vào",
+  "上一页": "Trang trước",
+  "下一页": "Trang sau",
+  "请先选择语音或音乐模型": "Vui lòng chọn mô hình giọng nói hoặc âm nhạc trước"
 };
 
 Object.assign(sourceTranslations, virtualTryOn);

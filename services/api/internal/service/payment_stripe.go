@@ -16,6 +16,55 @@ import (
 	"time"
 )
 
+type paymentLocaleContextKey struct{}
+
+// WithPaymentLocale attaches the user's UI locale to ctx so hosted checkouts
+// (such as Stripe Checkout) render in the same language.
+func WithPaymentLocale(ctx context.Context, locale string) context.Context {
+	if trimmed := strings.TrimSpace(locale); trimmed != "" {
+		return context.WithValue(ctx, paymentLocaleContextKey{}, trimmed)
+	}
+	return ctx
+}
+
+func paymentLocaleFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(paymentLocaleContextKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func stripeCheckoutLocale(locale string) string {
+	clean := strings.ToLower(strings.TrimSpace(locale))
+	if clean == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(clean, ",;"); idx >= 0 {
+		clean = strings.TrimSpace(clean[:idx])
+	}
+	switch {
+	case clean == "zh-tw" || clean == "zh_tw" || clean == "zh-hant":
+		return "zh-TW"
+	case clean == "zh-hk" || clean == "zh_hk":
+		return "zh-HK"
+	case strings.HasPrefix(clean, "zh"):
+		return "zh"
+	case strings.HasPrefix(clean, "en"):
+		return "en"
+	case strings.HasPrefix(clean, "ja"):
+		return "ja"
+	case strings.HasPrefix(clean, "ko"):
+		return "ko"
+	case strings.HasPrefix(clean, "vi"):
+		return "vi"
+	default:
+		return ""
+	}
+}
+
 func (s *PaymentService) createStripeCheckout(ctx context.Context, cfg PaymentProviderConfig, orderNo string, amount float64, expiresAt time.Time) (string, string, error) {
 	minor, err := stripeMinorAmount(amount, cfg.Currency)
 	if err != nil {
@@ -23,6 +72,9 @@ func (s *PaymentService) createStripeCheckout(ctx context.Context, cfg PaymentPr
 	}
 	values := url.Values{}
 	values.Set("mode", "payment")
+	if stripeLocale := stripeCheckoutLocale(paymentLocaleFromContext(ctx)); stripeLocale != "" {
+		values.Set("locale", stripeLocale)
+	}
 	values.Set("client_reference_id", orderNo)
 	values.Set("success_url", replacePaymentURL(cfg.SuccessURL, orderNo))
 	values.Set("cancel_url", replacePaymentURL(cfg.CancelURL, orderNo))

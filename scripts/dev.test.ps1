@@ -4,7 +4,7 @@ $startupErrors = $null
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $startupAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot "dev.ps1"), [ref]$startupTokens, [ref]$startupErrors)
 if ($startupErrors.Count) { throw "Startup script has syntax errors" }
-foreach ($name in @("Info", "Warn", "Format-StarAIDockerProgress", "Invoke-External", "Test-PortListening", "Start-StarAIServiceWindow")) {
+foreach ($name in @("Info", "Warn", "Format-StarAIDockerProgress", "Invoke-External", "Test-PortListening", "Get-StarAIDevPort", "Start-StarAIServiceWindow")) {
   $functionNode = $startupAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)[0]
   Invoke-Expression $functionNode.Extent.Text
 }
@@ -64,6 +64,25 @@ if (-not $script:launchOptions.RedirectStandardOutput.EndsWith("worker.log")) { 
 function Wait-HttpOk { param($Url) return $Url -notmatch ":8080/" }
 function Test-StarAIWorkerRunning { return $false }
 function Fail { param($Message) throw $Message }
+$devHost = "127.0.0.1"
+$webPort = 3100
+$adminPort = 3101
+$apiPort = 8080
+$mockPort = 3102
+if ((Get-StarAIDevPort "STARAI_TEST_DEV_PORT" 3100) -ne 3100) { throw "Default development port missing" }
+try {
+  [Environment]::SetEnvironmentVariable("STARAI_TEST_DEV_PORT", "8180", "Process")
+  if ((Get-StarAIDevPort "STARAI_TEST_DEV_PORT" 8080) -ne 8180) { throw "Configured development port ignored" }
+  foreach ($invalidPort in @("0", "65536", "invalid")) {
+    [Environment]::SetEnvironmentVariable("STARAI_TEST_DEV_PORT", $invalidPort, "Process")
+    try {
+      Get-StarAIDevPort "STARAI_TEST_DEV_PORT" 8080 | Out-Null
+      throw "Invalid development port was accepted"
+    } catch {
+      if ($_.Exception.Message -notmatch "^Invalid STARAI_TEST_DEV_PORT port:") { throw }
+    }
+  }
+} finally { [Environment]::SetEnvironmentVariable("STARAI_TEST_DEV_PORT", $null, "Process") }
 $startupStatements = $startupAst.EndBlock.Statements
 $healthIndex = 0
 while ($healthIndex -lt $startupStatements.Count -and $startupStatements[$healthIndex].Extent.Text -notmatch '^\$checks\s*=') { $healthIndex++ }

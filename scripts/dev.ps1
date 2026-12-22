@@ -289,12 +289,27 @@ if ($envFile) {
   Warn "No .env.local or .env found; services will use development defaults"
 }
 
+function Get-StarAIDevPort([string]$Name, [int]$Default) {
+  $value = [Environment]::GetEnvironmentVariable($Name, "Process")
+  if (-not $value) { return $Default }
+  $port = 0
+  if (-not [int]::TryParse($value, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+    Fail "Invalid $Name port: $value"
+  }
+  return $port
+}
+$webPort = Get-StarAIDevPort "WEB_PORT" 3000
+$adminPort = Get-StarAIDevPort "ADMIN_PORT" 3001
+$apiPort = Get-StarAIDevPort "API_PORT" 8080
+$mockPort = Get-StarAIDevPort "MOCK_PORT" 3002
+$devHost = if ($env:DEV_HOST) { $env:DEV_HOST } else { "localhost" }
+
 # AI comic and infinite-canvas composition require FFmpeg. Keep it local to
 # this repository so local one-click startup does not require a system install.
 [void](Enable-StarAILocalFFmpeg -RepoRoot $Root)
 
 # 1) Start infra (Postgres/Redis/MinIO)
-Info "Starting Docker infrastructure"
+Info "Starting Docker infrastructure (project $env:COMPOSE_PROJECT_NAME)"
 if ((Invoke-External { docker version }) -ne 0) {
   Fail "Docker CLI not available. Please install/start Docker Desktop first."
 }
@@ -365,25 +380,35 @@ Info "Running DB migrations"
 Push-Location (Join-Path $Root "services/api")
 if ((Invoke-External { go run ./cmd/migrate up }) -ne 0) {
   Pop-Location
-  Fail "DB migrations failed. If Docker/Postgres is healthy, verify DATABASE_URL in .env (default: postgres://starai:starai@localhost:5432/starai?sslmode=disable)."
+  Fail "DB migrations failed. Verify DATABASE_URL and POSTGRES_BIND_PORT in .env.local."
 }
 Pop-Location
+
+# Correct the initial seed URL for a checkout using custom development ports.
+# Preserve a site address that an administrator has already customized.
+if ($env:APP_ENV -ne "production" -and ($webPort -ne 3000 -or $devHost -ne "localhost")) {
+  $siteUrl = ("http://$($devHost):$webPort").Replace("'", "''")
+  $siteSql = "UPDATE system_configs SET value = to_jsonb('$siteUrl'::text) WHERE key = 'site_base_url' AND value #>> '{}' IN ('http://localhost:3000', 'http://127.0.0.1:3000');"
+  if ((Invoke-External { docker compose -f $composeFile exec -T postgres psql -v ON_ERROR_STOP=1 -U starai -d starai -c $siteSql }) -ne 0) {
+    Fail "Could not initialize the local frontend address."
+  }
+}
 
 # 3) Install JS deps (best effort)
 if ($BackendOnly) {
   Info "BackendOnly enabled: skip pnpm install / web/admin"
   Info "Launching backend services (logs: .artifacts/dev)"
-  Start-StarAIServiceWindow "Mock NEW API (:3002)" (Join-Path $Root "services/mock-new-api") "go run ./cmd/mock"
-  Start-StarAIServiceWindow "API (:8080)" (Join-Path $Root "services/api") "go run ./cmd/api"
+  Start-StarAIServiceWindow "Mock NEW API (:$mockPort)" (Join-Path $Root "services/mock-new-api") "`$env:PORT='$mockPort'; go run ./cmd/mock"
+  Start-StarAIServiceWindow "API (:$apiPort)" (Join-Path $Root "services/api") "go run ./cmd/api"
   if (Test-StarAIWorkerRunning) {
     Warn "Worker already running - reusing existing process"
   } else {
     Start-StarAIServiceWindow "Worker" (Join-Path $Root "services/worker") "go run ./cmd/worker"
   }
   Info "Done."
-  Info "API:   http://localhost:8080"
-  Info "Mock:  http://localhost:3002"
-  Info "MinIO: http://localhost:9001"
+  Info "API:   http://$($devHost):$apiPort"
+  Info "Mock:  http://$($devHost):$mockPort"
+  Info "MinIO: http://$($devHost):$(Get-StarAIDevPort "MINIO_CONSOLE_BIND_PORT" 9001)"
   exit 0
 }
 
@@ -406,16 +431,16 @@ if ((Invoke-External { pnpm install }) -ne 0) {
 # 4) Start long-running services in separate PowerShell windows
 Info "Launching services (logs: .artifacts/dev)"
 $servicePorts = @{
-  "Mock NEW API" = 3002
-  "API"          = 8080
-  "Web"          = 3000
-  "Admin"        = 3001
+  "Mock NEW API" = $mockPort
+  "API"          = $apiPort
+  "Web"          = $webPort
+  "Admin"        = $adminPort
 }
 $serviceHealth = @{
-  "Mock NEW API" = "http://localhost:3002/health"
-  "API"          = "http://localhost:8080/health"
-  "Web"          = "http://localhost:3000"
-  "Admin"        = "http://localhost:3001"
+  "Mock NEW API" = "http://$($devHost):$mockPort/health"
+  "API"          = "http://$($devHost):$apiPort/health"
+  "Web"          = "http://$($devHost):$webPort"
+  "Admin"        = "http://$($devHost):$adminPort"
 }
 foreach ($name in $servicePorts.Keys) {
   $port = $servicePorts[$name]
@@ -429,13 +454,13 @@ foreach ($name in $servicePorts.Keys) {
         if (Stop-StarAIFrontendProcesses -AppDirName "web") {
           Start-Sleep -Milliseconds 800
         } else {
-          Warn "Could not auto-stop the stale Web process; close the old web dev window if port 3000 stays occupied"
+          Warn "Could not auto-stop the stale Web process; close the old web dev window if port $webPort stays occupied"
         }
       } elseif ($name -eq "Admin") {
         if (Stop-StarAIFrontendProcesses -AppDirName "admin") {
           Start-Sleep -Milliseconds 800
         } else {
-          Warn "Could not auto-stop the stale Admin process; close the old admin dev window if port 3001 stays occupied"
+          Warn "Could not auto-stop the stale Admin process; close the old admin dev window if port $adminPort stays occupied"
         }
       } else {
         Warn "You may need to stop the stale process first"
@@ -444,30 +469,30 @@ foreach ($name in $servicePorts.Keys) {
   }
 }
 
-if (-not (Test-PortListening 3002)) {
-  Start-StarAIServiceWindow "Mock NEW API (:3002)" (Join-Path $Root "services/mock-new-api") "go run ./cmd/mock"
+if (-not (Test-PortListening $mockPort)) {
+  Start-StarAIServiceWindow "Mock NEW API (:$mockPort)" (Join-Path $Root "services/mock-new-api") "`$env:PORT='$mockPort'; go run ./cmd/mock"
 }
-if (-not (Test-PortListening 8080)) {
-  Start-StarAIServiceWindow "API (:8080)" (Join-Path $Root "services/api") "go run ./cmd/api"
+if (-not (Test-PortListening $apiPort)) {
+  Start-StarAIServiceWindow "API (:$apiPort)" (Join-Path $Root "services/api") "go run ./cmd/api"
 }
 if (Test-StarAIWorkerRunning) {
   Warn "Worker already running - reusing existing process"
 } else {
   Start-StarAIServiceWindow "Worker" (Join-Path $Root "services/worker") "go run ./cmd/worker"
 }
-if (-not (Test-PortListening 3000)) {
-  Start-StarAIServiceWindow "Web (:3000)" (Join-Path $Root "apps/web") "pnpm dev"
+if (-not (Test-PortListening $webPort)) {
+  Start-StarAIServiceWindow "Web (:$webPort)" (Join-Path $Root "apps/web") "pnpm exec next dev -p $webPort"
 }
-if (-not (Test-PortListening 3001)) {
-  Start-StarAIServiceWindow "Admin (:3001)" (Join-Path $Root "apps/admin") "pnpm dev"
+if (-not (Test-PortListening $adminPort)) {
+  Start-StarAIServiceWindow "Admin (:$adminPort)" (Join-Path $Root "apps/admin") "pnpm exec next dev -p $adminPort"
 }
 
 Info "Waiting for services to become reachable..."
 $checks = @(
-  @{ Name = "Web";   Url = "http://localhost:3000" },
-  @{ Name = "Admin"; Url = "http://localhost:3001" },
-  @{ Name = "API";   Url = "http://localhost:8080/health" },
-  @{ Name = "Mock";  Url = "http://localhost:3002/health" }
+  @{ Name = "Web";   Url = "http://$($devHost):$webPort" },
+  @{ Name = "Admin"; Url = "http://$($devHost):$adminPort" },
+  @{ Name = "API";   Url = "http://$($devHost):$apiPort/health" },
+  @{ Name = "Mock";  Url = "http://$($devHost):$mockPort/health" }
 )
 $failedServices = @()
 foreach ($c in $checks) {
@@ -482,8 +507,8 @@ if (-not (Test-StarAIWorkerRunning)) { $failedServices += "Worker" }
 if ($failedServices.Count) { Fail "Startup failed: $($failedServices -join ', '). Check .artifacts/dev/*.err.log" }
 
 Info "Done."
-Info "Web:   http://localhost:3000"
-Info "Admin: http://localhost:3001"
-Info "API:   http://localhost:8080"
-Info "Mock:  http://localhost:3002"
-Info "MinIO: http://localhost:9001"
+Info "Web:   http://$($devHost):$webPort"
+Info "Admin: http://$($devHost):$adminPort"
+Info "API:   http://$($devHost):$apiPort"
+Info "Mock:  http://$($devHost):$mockPort"
+Info "MinIO: http://$($devHost):$(Get-StarAIDevPort "MINIO_CONSOLE_BIND_PORT" 9001)"

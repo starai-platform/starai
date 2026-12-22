@@ -90,7 +90,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev.ps1
 
 脚本会自动：
 
-1. 如果没有 `.env`，从 `.env.local` 创建。
+1. 读取仓库根目录的 `.env.local`。
 2. 启动 PostgreSQL、Redis、MinIO。
 3. 执行数据库迁移。
 4. 安装前端依赖。
@@ -100,10 +100,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev.ps1
 
 | 服务 | 地址 |
 | --- | --- |
-| 前台 | http://localhost:3000 |
-| 后台 | http://localhost:3001 |
-| API | http://localhost:8080 |
-| Mock 模型网关 | http://localhost:3002 |
+| 前台 | http://127.0.0.1:3100 |
+| 后台 | http://127.0.0.1:3101 |
+| API | http://127.0.0.1:8180 |
+| Mock 模型网关 | http://127.0.0.1:3102 |
+
+公开版的本地模板使用 Docker 项目名 `starai-open`，数据库、Redis 和 MinIO 分别使用独立的数据卷与 15432、16379、19000/19001 端口，可与使用默认端口的另一套开发环境同时运行。前台和后台使用 `127.0.0.1`，与使用 `localhost` 的环境分开保存登录 Cookie。
+
+应用端口可通过 `.env.local` 的 `WEB_PORT`、`ADMIN_PORT`、`API_PORT`、`MOCK_PORT` 调整。修改后需同步检查 `NEXT_PUBLIC_API_URL`、`NEW_API_BASE_URL`、`DATABASE_URL`、`REDIS_URL` 和对象存储地址。启动脚本的服务检查及地址输出会使用这些配置。
+
+`MINIO_IMAGE` 可指定 MinIO 镜像，本地模板使用 `cgr.dev/chainguard/minio:latest`。出现镜像站返回 403 时，先检查镜像来源及 Docker 镜像加速配置。切勿为了解决拉取失败执行 `down -v`，该命令会删除数据卷。
 | MinIO 控制台 | http://localhost:9001 |
 
 默认开发账号：

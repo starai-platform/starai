@@ -130,6 +130,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 		api.POST("/payment/webhooks/stripe", middleware.RateLimit(h.cache, "stripe-webhook", 240, time.Minute, middleware.ClientIPIdentity), h.StripePaymentWebhook)
 		api.POST("/payment/webhooks/paypal", middleware.RateLimit(h.cache, "paypal-webhook", 240, time.Minute, middleware.ClientIPIdentity), h.PayPalPaymentWebhook)
 		api.GET("/announcements", h.ListAnnouncements)
+		api.GET("/announcements/banners", h.ListBanners)
 		api.GET("/gallery/tags", h.ListGalleryTags)
 		api.GET("/gallery", h.ListGallery)
 		api.GET("/gallery/:id", h.GetGalleryItem)
@@ -340,6 +341,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.GET("/operation-logs/:id", h.AdminGetOperationLog)
 			adm.DELETE("/operation-logs/:id", superAdminOnly, h.AdminDeleteOperationLog)
 			adm.GET("/ai-call-logs", h.AdminListAICallLogs)
+			h.RegisterFormRoutes(api, adm)
 			adm.GET("/announcements", h.AdminListAnnouncements)
 			adm.POST("/announcements", h.AdminCreateAnnouncement)
 			adm.PATCH("/announcements/:id", h.AdminUpdateAnnouncement)
@@ -7155,7 +7157,8 @@ func (h *Handler) Upload(c *gin.Context) {
 	}
 	defer f.Close()
 
-	objectName := fmt.Sprintf("uploads/%d/%d%s", c.GetInt64("user_id"), time.Now().UnixNano(), ext)
+	// A carousel can upload several images within a single clock tick.
+	objectName := fmt.Sprintf("uploads/%d/%s%s", c.GetInt64("user_id"), uuid.NewString(), ext)
 	url, err := h.storage.Upload(c.Request.Context(), objectName, contentType, f, fileHeader.Size)
 	if err != nil {
 		util.InternalError(c, storage.UploadFailureMessage(err))
@@ -7680,6 +7683,21 @@ func (h *Handler) DeleteAsset(c *gin.Context) {
 
 // ---------- Announcements / Notifications / Check-in / API tokens ----------
 
+func (h *Handler) ListBanners(c *gin.Context) {
+	placement := c.Query("placement")
+	if placement != "home" && placement != "workbench" {
+		util.BadRequest(c, "无效的投放位置")
+		return
+	}
+	items, err := h.ops.ListBanners(c.Request.Context(), placement)
+	if err != nil {
+		util.InternalError(c, "无法加载横幅")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	util.OK(c, gin.H{"items": items, "server_time": time.Now().UTC()})
+}
+
 func (h *Handler) ListAnnouncements(c *gin.Context) {
 	items, err := h.ops.ListActiveAnnouncements(c.Request.Context())
 	if err != nil {
@@ -7784,13 +7802,14 @@ func (h *Handler) AdminListAnnouncements(c *gin.Context) {
 
 func (h *Handler) AdminCreateAnnouncement(c *gin.Context) {
 	var in service.AnnouncementInput
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
 	if err := c.ShouldBindJSON(&in); err != nil {
 		util.BadRequest(c, "参数错误")
 		return
 	}
 	id, err := h.ops.CreateAnnouncement(c.Request.Context(), c.GetInt64("admin_id"), in)
 	if err != nil {
-		util.InternalError(c, err.Error())
+		announcementError(c, err)
 		return
 	}
 	h.admin.LogOperation(c.Request.Context(), c.GetInt64("admin_id"), "create_announcement", "announcement", fmt.Sprintf("%d", id), nil)
@@ -7800,12 +7819,13 @@ func (h *Handler) AdminCreateAnnouncement(c *gin.Context) {
 func (h *Handler) AdminUpdateAnnouncement(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	var in service.AnnouncementInput
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
 	if err := c.ShouldBindJSON(&in); err != nil {
 		util.BadRequest(c, "参数错误")
 		return
 	}
 	if err := h.ops.UpdateAnnouncement(c.Request.Context(), id, in); err != nil {
-		util.InternalError(c, err.Error())
+		announcementError(c, err)
 		return
 	}
 	h.admin.LogOperation(c.Request.Context(), c.GetInt64("admin_id"), "update_announcement", "announcement", c.Param("id"), nil)
@@ -7815,15 +7835,21 @@ func (h *Handler) AdminUpdateAnnouncement(c *gin.Context) {
 func (h *Handler) AdminPushAnnouncementNotifications(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err := h.ops.PushAnnouncementNotifications(c.Request.Context(), id); err != nil {
-		if err.Error() == "仅已发布的公告可推送通知" {
-			util.BadRequest(c, err.Error())
-			return
-		}
-		util.InternalError(c, err.Error())
+		announcementError(c, err)
 		return
 	}
 	h.admin.LogOperation(c.Request.Context(), c.GetInt64("admin_id"), "push_announcement_notifications", "announcement", c.Param("id"), nil)
 	util.OK(c, nil)
+}
+
+func announcementError(c *gin.Context, err error) {
+	var invalid service.AnnouncementError
+	if errors.As(err, &invalid) {
+		util.BadRequest(c, invalid.Error())
+		return
+	}
+	log.Printf("announcement mutation failed: %v", err)
+	util.InternalError(c, "公告操作失败")
 }
 
 func (h *Handler) AdminDeleteAnnouncement(c *gin.Context) {

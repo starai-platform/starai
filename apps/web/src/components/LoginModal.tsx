@@ -3,6 +3,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { formReturnPath, rememberOAuthForm } from "@/lib/form-login";
 import { useAuthStore } from "@/store/auth";
 import type { User } from "@starai/shared-types";
 import { SKIP_FORCED_ANNOUNCEMENT_ONCE_KEY } from "@/components/ForcedAnnouncementModal";
@@ -12,13 +13,14 @@ import { useSiteBranding } from "./SiteBrand";
 interface Props {
   open: boolean;
   onClose: () => void;
+  returnTo?: string;
 }
 
 type Tab = "email" | "account";
 type LegalDoc = "terms" | "privacy";
 
 const LOGIN_MODAL_CLASS =
-  "modal-shell fixed left-1/2 top-1/2 z-50 mx-0 max-h-[90vh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl bg-white shadow-2xl";
+  "modal-shell fixed left-1/2 top-1/2 z-50 mx-0 max-h-[90vh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl bg-white text-gray-900 shadow-2xl";
 
 const LEGAL_MODAL_CLASS =
   "fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#11151b] text-white shadow-2xl shadow-black/40";
@@ -110,7 +112,8 @@ function LegalModal({
   );
 }
 
-export function LoginModal({ open, onClose }: Props) {
+export function LoginModal({ open, onClose, returnTo }: Props) {
+  const destination = formReturnPath(returnTo) || "/app";
   const { site_name, image_captcha_enabled, terms_title, terms_content, privacy_title, privacy_content } = useSiteBranding();
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>("email");
@@ -200,6 +203,7 @@ export function LoginModal({ open, onClose }: Props) {
     try {
       const suffix = referralCode.trim() ? `?referral_code=${encodeURIComponent(referralCode.trim())}` : "";
       const res = await api<{ url: string }>(`/api/auth/oauth/${provider}/url${suffix}`);
+      rememberOAuthForm(destination);
       window.location.href = res.url;
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.redirectFailed"));
@@ -248,7 +252,7 @@ export function LoginModal({ open, onClose }: Props) {
           try { window.localStorage.setItem(SKIP_FORCED_ANNOUNCEMENT_ONCE_KEY, "1"); } catch { /* optional announcement preference */ }
         }
         onClose();
-        window.location.assign("/app");
+        window.location.assign(destination);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.verifyFailed"));
@@ -269,7 +273,7 @@ export function LoginModal({ open, onClose }: Props) {
       });
       setAuth(res.token, res.user);
       onClose();
-      window.location.assign("/app");
+      window.location.assign(destination);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.loginFailed"));
       if (captchaEnabled) loadCaptcha();
@@ -290,7 +294,7 @@ export function LoginModal({ open, onClose }: Props) {
         try { window.localStorage.setItem(SKIP_FORCED_ANNOUNCEMENT_ONCE_KEY, "1"); } catch { /* optional announcement preference */ }
       }
       onClose();
-      window.location.assign("/app");
+      window.location.assign(destination);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.setPasswordFailed"));
     } finally {
@@ -323,7 +327,7 @@ export function LoginModal({ open, onClose }: Props) {
                 <button type="submit" disabled={loading} className="w-full rounded-xl bg-primary py-3 font-semibold text-dark transition hover:bg-primary/90 disabled:opacity-50">
                   {loading ? t("common.saving") : t("login.finish")}
                 </button>
-                <button type="button" onClick={() => { onClose(); window.location.assign("/app"); }} className="w-full py-2 text-sm text-gray-400 hover:text-gray-600">
+                <button type="button" onClick={() => { onClose(); window.location.assign(destination); }} className="w-full py-2 text-sm text-gray-400 hover:text-gray-600">
                   {t("login.later")}
                 </button>
               </form>

@@ -115,6 +115,22 @@ func main() {
 		}
 	}
 	startExpiredWorksCleaner(ctx, worksSvc, storageClient)
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			cleanCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			if _, err := opsSvc.PurgeExpiredFormData(cleanCtx); err != nil {
+				log.Printf("form retention cleanup failed: %v", err)
+			}
+			cancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	agentSvc := service.NewAgentService(pool, billingSvc, qClient, storageClient)
 	startBillingReconciler(ctx, opsSvc, billingSvc, agentSvc)
 	startPlanScheduler(ctx, subscriptionSvc)
@@ -141,7 +157,7 @@ func main() {
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"http://localhost:3000", "http://localhost:3001", "http://127.0.0.1:3000", "http://127.0.0.1:3001"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Locale", "Accept-Language", "X-API-Key", "Anthropic-Version", "X-Goog-Api-Key"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Locale", "Accept-Language", "X-API-Key", "Anthropic-Version", "X-Goog-Api-Key", "Idempotency-Key"},
 		AllowCredentials: true,
 	}))
 	if localRoot == "" {

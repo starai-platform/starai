@@ -23,12 +23,13 @@ import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import { ReferralShareButton } from "./ReferralShareButton";
 import { useI18n } from "@/i18n/I18nProvider";
+import type { Announcement } from "@starai/shared-types";
+import { AnnouncementLink } from "./AnnouncementBanner";
 
 interface Props {
   onRecharge?: () => void;
 }
 
-type Announcement = { id: number; title: string; content: string; level: string; created_at: string };
 type StoredUser = { nickname?: string; referral_code?: string; member_level?: string };
 
 function QuickEntryIcon() {
@@ -42,7 +43,7 @@ function QuickEntryIcon() {
 }
 
 export function WorkbenchUserMenu({ onRecharge }: Props) {
-  const { t } = useI18n();
+  const { t, ts } = useI18n();
   const { api_docs_enabled, api_docs_operations } = useSiteBranding();
   const apiDocsVisible = api_docs_enabled !== false && (!api_docs_operations || Object.keys(api_docs_operations).length === 0 || Object.values(api_docs_operations).some((value) => value !== false));
   const { logout } = useAuthStore();
@@ -127,9 +128,9 @@ export function WorkbenchUserMenu({ onRecharge }: Props) {
   const openAnnouncements = () => {
     setOpen(false);
     setAnnounceOpen(true);
-    api<{ items: Announcement[] }>("/api/announcements")
-      .then((r) => setAnnouncements(r.items || []))
-      .catch(() => setAnnouncements([]));
+    const read = (path: string) => api<{ items: Announcement[] }>(path).then(r => r.items || []).catch(() => []);
+    Promise.all([read("/api/announcements"), read("/api/announcements/banners?placement=workbench")])
+      .then(([notices, events]) => setAnnouncements([...events, ...notices]));
   };
 
   return (
@@ -263,10 +264,11 @@ export function WorkbenchUserMenu({ onRecharge }: Props) {
                 {announcements.map((a) => (
                   <div key={a.id} className="rounded-xl border border-gray-100 p-4 dark:border-white/10">
                     <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">{a.level}</span>
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">{a.kind === "banner" ? ts("活动") : a.level}</span>
                       <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">{a.title}</span>
                     </div>
                     <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-gray-600 dark:text-gray-300">{a.content}</p>
+                    <AnnouncementLink item={a} />
                   </div>
                 ))}
               </div>

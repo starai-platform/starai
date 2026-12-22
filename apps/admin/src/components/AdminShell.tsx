@@ -13,6 +13,8 @@ import {
   ClipboardList,
   CreditCard,
   FileText,
+  ListChecks,
+  Menu,
   GalleryHorizontalEnd,
   GitBranch,
   Layers3,
@@ -63,6 +65,7 @@ const NAV_GROUPS = [
       { href: "/admin/subscriptions", label: "套餐购买记录", icon: CalendarCheck },
       { href: "/admin/withdrawals", label: "提现管理", icon: WalletCards },
       { href: "/admin/announcements", label: "公告管理", icon: Bell },
+      { href: "/admin/forms", label: "表单管理", icon: ListChecks },
       { href: "/admin/gallery", label: "灵感广场", icon: GalleryHorizontalEnd },
     ],
   },
@@ -78,10 +81,13 @@ const NAV_GROUPS = [
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const activePath = pathname === "/admin/form-submissions" ? "/admin/forms" : pathname;
   const router = useRouter();
   const [adminEmail, setAdminEmail] = useState("");
   const [adminRole, setAdminRole] = useState("");
   const [ready, setReady] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  useEffect(() => setNavOpen(false), [pathname]);
 
   useEffect(() => {
     if (!hasAdminSession()) {
@@ -103,8 +109,11 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen bg-[#f3f5f9] text-gray-900">
-      <aside className="sticky top-0 flex h-screen w-[272px] shrink-0 flex-col border-r border-gray-200/80 bg-white/95 backdrop-blur">
+    <div className="flex min-h-screen flex-col bg-[#f3f5f9] text-gray-900 lg:flex-row">
+      <button type="button" aria-expanded={navOpen} aria-controls="admin-navigation" onClick={() => setNavOpen(!navOpen)} className="flex items-center gap-2 border-b bg-white px-4 py-3 text-sm lg:hidden">
+        <Menu size={18} />{navOpen ? "收起菜单" : "管理菜单"}
+      </button>
+      <aside id="admin-navigation" className={clsx(navOpen ? "flex" : "hidden", "top-0 max-h-[80dvh] shrink-0 flex-col border-r border-gray-200/80 bg-white/95 backdrop-blur lg:sticky lg:flex lg:h-screen lg:max-h-none lg:w-[272px]")}>
         <div className="border-b border-gray-100 px-5 py-5">
           <AdminBrand
             titleClassName="font-bold text-gray-950"
@@ -120,11 +129,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               <div className="space-y-1">
                 {group.items.filter((item) => item.href !== "/admin/admin-accounts" || adminRole === "super_admin").map((item) => {
                   const Icon = item.icon;
-                  const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                  const active = activePath === item.href || activePath.startsWith(`${item.href}/`);
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => setNavOpen(false)}
                       className={clsx(
                         "flex h-11 items-center gap-3 rounded-2xl px-3 text-sm transition",
                         active

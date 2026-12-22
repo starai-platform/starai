@@ -1056,7 +1056,11 @@ export interface RechargeRecord {
   created_at: string;
 }
 
-export interface Announcement {
+export * from "./forms";
+export * from "./announcements";
+import type { AnnouncementAction, AnnouncementSettings } from "./announcements";
+
+export interface Announcement extends AnnouncementSettings, AnnouncementAction {
   id: number;
   title: string;
   content: string;
@@ -1068,8 +1072,9 @@ export interface Announcement {
   created_at: string;
 }
 
-export interface Notification {
+export interface Notification extends AnnouncementAction {
   id: number;
+  work_public_id?: string;
   title: string;
   content: string;
   type: string;

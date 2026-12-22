@@ -454,6 +454,7 @@ nginx -t
 /
 /app*
 /auth*
+/f/*
 /api/*
 /admin/api/*
 /admin*
@@ -473,6 +474,7 @@ cdn.yourdomain.com/*
 ```text
 /
 /app*
+/f/*
 /admin*
 /admin-assets/*
 ```

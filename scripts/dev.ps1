@@ -11,18 +11,44 @@ function Fail($msg) {
   exit 1
 }
 
+# Piped Compose output repeats every layer on each screen refresh. Track layers
+# separately so interleaved downloads don't flood the PowerShell console.
+function Format-StarAIDockerProgress([string]$Line, [hashtable]$Layers, [datetime]$Now) {
+  if ($Line -notmatch '^\s*([0-9a-f]{12,64})\s+(Downloading|Extracting)\s+(?:\[[^]]*\]\s*)?([\d.]+\s*[a-z]*\s*/\s*[\d.]+\s*[a-z]*)\s*$') {
+    return $Line
+  }
+  $layer = $Matches[1]
+  $stage = $Matches[2]
+  $amount = $Matches[3]
+  $last = $Layers[$layer]
+  if ($last -and $last.Stage -eq $stage) {
+    $elapsed = ($Now - $last.Time).TotalSeconds
+    if ($amount -eq $last.Amount) {
+      if ($elapsed -lt 60) { return }
+      $last.Time = $Now
+      return "[StarAI] Waiting for Docker: $layer $stage $amount (unchanged for 60s)"
+    }
+    if ($elapsed -lt 3) { return }
+  }
+  $Layers[$layer] = @{ Stage = $stage; Amount = $amount; Time = $Now }
+  return "$layer $stage $amount"
+}
+
 # Docker / go / pnpm often write progress to stderr; with $ErrorActionPreference=Stop that looks like a fatal error.
-function Invoke-External([scriptblock]$Command) {
+function Invoke-External([scriptblock]$Command, [switch]$DockerProgress) {
   $prev = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
+  if ($DockerProgress) { $layers = @{} }
   try {
-    $output = & $Command 2>&1
-    foreach ($line in $output) {
+    & $Command 2>&1 | ForEach-Object {
+      $line = $_
       if ($line -is [System.Management.Automation.ErrorRecord]) {
-        Write-Host $line.ToString()
-      } else {
-        Write-Host $line
+        $line = $line.ToString()
       }
+      if ($DockerProgress) {
+        $line = Format-StarAIDockerProgress $line $layers ([datetime]::UtcNow)
+      }
+      if ($null -ne $line) { Write-Host $line }
     }
     return $LASTEXITCODE
   } finally {
@@ -31,14 +57,17 @@ function Invoke-External([scriptblock]$Command) {
 }
 
 function Test-PortListening([int]$Port) {
+  $client = $null
   try {
     $client = New-Object System.Net.Sockets.TcpClient
     $iar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
-    $ok = $iar.AsyncWaitHandle.WaitOne(400)
-    $client.Close()
-    return $ok
+    if (-not $iar.AsyncWaitHandle.WaitOne(400)) { return $false }
+    $client.EndConnect($iar)
+    return $client.Connected
   } catch {
     return $false
+  } finally {
+    if ($client) { $client.Close() }
   }
 }
 
@@ -118,10 +147,15 @@ function Stop-StarAIFrontendProcesses([string]$AppDirName) {
 }
 
 function Start-StarAIServiceWindow([string]$Title, [string]$WorkingDir, [string]$Command) {
-  $goproxy = if ($env:GOPROXY) { $env:GOPROXY } else { "https://goproxy.cn,direct" }
-  $inner = "`$env:GOPROXY='$goproxy'; Set-Location '$WorkingDir'; $Command"
-  Start-Process powershell -WorkingDirectory $WorkingDir -ArgumentList "-NoExit","-Command",$inner
-  Info "Launched $Title"
+  $goproxy = if ($env:GOPROXY) { $env:GOPROXY } else { "https://goproxy.cn|https://proxy.golang.org|direct" }
+  $logDir = Join-Path $Root ".artifacts/dev"
+  New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+  $logName = Split-Path -Leaf $WorkingDir
+  $stdout = Join-Path $logDir "$logName.log"
+  $stderr = Join-Path $logDir "$logName.err.log"
+  $inner = "`$env:GOPROXY='$($goproxy.Replace("'", "''"))'; Set-Location '$($WorkingDir.Replace("'", "''"))'; $Command; exit `$LASTEXITCODE"
+  $process = Start-Process powershell -WindowStyle Hidden -WorkingDirectory $WorkingDir -ArgumentList "-NoProfile","-NonInteractive","-Command",$inner -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+  Info "Launched $Title (PID $($process.Id)); logs: $stdout / $stderr"
 }
 
 function Enable-StarAILocalFFmpeg([string]$RepoRoot) {
@@ -228,7 +262,7 @@ Info "Repo: $Root"
 
 # Go module proxy: default proxy.golang.org is often unreachable in CN networks.
 if (-not $env:GOPROXY) {
-  $env:GOPROXY = "https://goproxy.cn,direct"
+  $env:GOPROXY = "https://goproxy.cn|https://proxy.golang.org|direct"
   Info "GOPROXY not set; using $env:GOPROXY"
 }
 
@@ -289,7 +323,8 @@ if ($searxngEnabled) {
 } else {
   Invoke-External { docker compose -f $composeFile --profile search stop searxng } | Out-Null
 }
-if ((Invoke-External { & docker compose -f $composeFile @composeProfileArgs up -d @infraServices }) -ne 0) {
+Info "Starting $($infraServices -join ', '). Docker downloads missing image layers before starting containers."
+if ((Invoke-External { & docker compose -f $composeFile @composeProfileArgs up -d @infraServices } -DockerProgress) -ne 0) {
   Fail "Docker compose failed. Make sure Docker Desktop is running and can pull images, then re-run this script."
 }
 if ($searxngEnabled) {
@@ -321,7 +356,7 @@ foreach ($svc in @("api", "worker", "mock-new-api")) {
   Push-Location (Join-Path $Root "services/$svc")
   if ((Invoke-External { go mod download }) -ne 0) {
     Pop-Location
-    Fail "Go module download failed for services/$svc. Check network or set GOPROXY (e.g. https://goproxy.cn,direct)."
+    Fail "Go module download failed for services/$svc. Check network or set GOPROXY (e.g. https://goproxy.cn|https://proxy.golang.org|direct)."
   }
   Pop-Location
 }
@@ -337,7 +372,7 @@ Pop-Location
 # 3) Install JS deps (best effort)
 if ($BackendOnly) {
   Info "BackendOnly enabled: skip pnpm install / web/admin"
-  Info "Launching backend services (new windows)"
+  Info "Launching backend services (logs: .artifacts/dev)"
   Start-StarAIServiceWindow "Mock NEW API (:3002)" (Join-Path $Root "services/mock-new-api") "go run ./cmd/mock"
   Start-StarAIServiceWindow "API (:8080)" (Join-Path $Root "services/api") "go run ./cmd/api"
   if (Test-StarAIWorkerRunning) {
@@ -369,7 +404,7 @@ if ((Invoke-External { pnpm install }) -ne 0) {
 }
 
 # 4) Start long-running services in separate PowerShell windows
-Info "Launching services (new windows - do not close them while developing)"
+Info "Launching services (logs: .artifacts/dev)"
 $servicePorts = @{
   "Mock NEW API" = 3002
   "API"          = 8080
@@ -421,25 +456,30 @@ if (Test-StarAIWorkerRunning) {
   Start-StarAIServiceWindow "Worker" (Join-Path $Root "services/worker") "go run ./cmd/worker"
 }
 if (-not (Test-PortListening 3000)) {
-  Start-StarAIServiceWindow "Web (:3000)" (Join-Path $Root "apps/web") "if (Test-Path '.next') { Remove-Item -Recurse -Force '.next' -ErrorAction SilentlyContinue }; pnpm dev"
+  Start-StarAIServiceWindow "Web (:3000)" (Join-Path $Root "apps/web") "pnpm dev"
 }
 if (-not (Test-PortListening 3001)) {
-  Start-StarAIServiceWindow "Admin (:3001)" (Join-Path $Root "apps/admin") "if (Test-Path '.next') { Remove-Item -Recurse -Force '.next' -ErrorAction SilentlyContinue }; pnpm dev"
+  Start-StarAIServiceWindow "Admin (:3001)" (Join-Path $Root "apps/admin") "pnpm dev"
 }
 
 Info "Waiting for services to become reachable..."
 $checks = @(
   @{ Name = "Web";   Url = "http://localhost:3000" },
   @{ Name = "Admin"; Url = "http://localhost:3001" },
-  @{ Name = "API";   Url = "http://localhost:8080/health" }
+  @{ Name = "API";   Url = "http://localhost:8080/health" },
+  @{ Name = "Mock";  Url = "http://localhost:3002/health" }
 )
+$failedServices = @()
 foreach ($c in $checks) {
   if (Wait-HttpOk $c.Url) {
     Info "$($c.Name) ready: $($c.Url)"
   } else {
-    Warn "$($c.Name) not reachable yet: $($c.Url) - check the popup PowerShell window for errors"
+    $failedServices += $c.Name
+    Warn "$($c.Name) not reachable yet: $($c.Url) - check .artifacts/dev/*.err.log"
   }
 }
+if (-not (Test-StarAIWorkerRunning)) { $failedServices += "Worker" }
+if ($failedServices.Count) { Fail "Startup failed: $($failedServices -join ', '). Check .artifacts/dev/*.err.log" }
 
 Info "Done."
 Info "Web:   http://localhost:3000"

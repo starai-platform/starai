@@ -1062,7 +1062,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   if (!isWorkbench) {
     const hideSubpageRail = pathname === "/app/api-docs";
     return (
-      <div className="flex flex-col h-screen bg-[#EEF1F6] dark:bg-gray-950">
+      <div className="flex min-h-0 flex-1 flex-col bg-[#EEF1F6] dark:bg-gray-950">
         {renderMobileTopBar(
             subpageLabel(SUBPAGE_LINKS.find((l) => pathname.startsWith(l.href) && l.href !== "/app")?.href || "/app") ||
             site_name ||
@@ -1098,7 +1098,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
           )}
           <main className={clsx("relative flex-1 min-w-0 dark:bg-gray-950", hideSubpageRail ? "overflow-hidden" : "overflow-auto")}>
             {!hideSubpageRail && (
-              <div className="pointer-events-none fixed right-5 top-4 z-40 hidden items-center gap-2 lg:flex">
+              <div className="pointer-events-none fixed right-5 top-[calc(var(--banner-height,0px)+1rem)] z-40 hidden items-center gap-2 lg:flex">
                 <div className="pointer-events-auto">
                   <WorkbenchTopActions onRecharge={() => setShowRecharge(true)} />
                 </div>
@@ -1122,7 +1122,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   const showDesktopHeader = section === "models" && !activeModelCode;
 
   return (
-    <div className="flex h-[100dvh] bg-[#EEF1F6] overflow-hidden dark:bg-gray-950">
+    <div className="flex min-h-0 flex-1 bg-[#EEF1F6] overflow-hidden dark:bg-gray-950">
       <aside
         className={clsx(
           "hidden lg:flex bg-white border-r border-gray-100 flex-col shrink-0 transition-all duration-300 shadow-[2px_0_12px_rgba(0,0,0,0.04)] dark:bg-gray-900 dark:border-white/10 dark:shadow-none",

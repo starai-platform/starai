@@ -2,7 +2,7 @@
 
 StarAI 是一套开源 AI 聚合平台，可把对话、推理、图片、视频、音频、智能体工作流和 OpenAI 兼容 API 聚合到同一个站点中。你可以用它搭建 AI 工具站、AI 创作平台、模型聚合平台或企业内部 AI 助手。
 
-当前版本 **0.6.0**（2026-10-04）。[完整更新记录](apps/admin/CHANGELOG.md) · [New API 多媒体配置指南](docs/newapi-multimedia-compatibility.md)。后台「系统配置」点击「当前版本」可查看相同更新记录。
+当前版本 **0.7.0**（2026-12-23）。[完整更新记录](apps/admin/CHANGELOG.md) · [New API 多媒体配置指南](docs/newapi-multimedia-compatibility.md)。后台「系统配置」点击「当前版本」可查看相同更新记录。
 
 ## 功能概览
 
@@ -10,18 +10,19 @@ StarAI 是一套开源 AI 聚合平台，可把对话、推理、图片、视频
 - 前台工作台：支持模型选择、参数配置、素材上传、任务生成和作品管理。
 - 智能体工作流：支持多步骤分析、确认、生成和自动化创作流程。
 - 灵感广场：支持作品展示、案例浏览、提示词复用。
-- 用户体系：登录注册、钱包余额、卡密充值、扣费流水。
-- 管理后台：模型、渠道、用户、任务、作品、公告、角色模板、系统配置。
+- 用户体系支持登录注册、钱包余额、算力批次与有效期、卡密充值、月付和年付套餐及扣费流水。
+- 报名与活动支持自定义表单、固定报名地址、轮播图、报名数据管理及支持跳转的吸顶横幅。
+- 管理后台提供模型、渠道、用户、任务、作品、公告、表单、套餐、角色模板和系统配置。
 - 开放 API：提供 OpenAI 兼容接口，便于下游系统调用。
 - 多媒体接口模板：提供 20 个 New API / OpenLux 兼容、原生或透传模板，按实际模型能力覆盖 Grok、Doubao、Qwen、Wan、Vidu、MiniMax，支持自定义字段与异步结果映射。
 - 独立售价与线路成本：支持按次、按秒、按 Token、按图计费，包含冻结、实际用量结算、失败释放和任务价格快照。
 - Seedance 素材与视频协议：支持经认证的真人素材引用，TopEn JSON 与旧 Dola 30 秒 multipart 并存。
 
-## 0.6.0 近期更新
+## 0.7.0 近期更新
 
-本次提供 7 个图片、9 个视频、4 个音频接口模板，增加 Vidu 异步参考生图 / 音效、Wan 文生 / 首帧图生视频、MiniMax Image-01 / Hailuo 与文件检索等兼容配置。各系列的可用模态、模型别名和参数以实际网关为准；Qwen / MiniMax 原生语音及复杂图片参数可继续使用已有官方模板。
+新增万能表单与报名管理，支持模板建表、自定义字段、草稿和发布、固定分享地址、报名回执及 CSV 导出。首页和工作台支持吸顶横幅，可配置配色、投放时间及表单或 URL 跳转；长文案单行滚动，表单轮播图按原比例完整显示。
 
-加载优化包括首屏配置读取、仪表盘聚合查询和非默认语言词典按需加载；上传增加解析前请求体上限与临时文件清理。Docker 构建上下文排除本地工具、缓存、构建产物、上传备份及文档；本地审计报告不纳入版本控制，部署和配置指南继续保留。完整功能与兼容修复见[更新记录](apps/admin/CHANGELOG.md)。
+补记算力批次、有效期、手动购买的月付和年付套餐、套餐升级与按月发放，以及 10—11 月合入的模型参数、素材引用、计费、Agent 恢复、任务轮询、上传和历史管理改进。Windows 一键开发支持独立端口和数据，同时修复翻译目录校验。完整功能与升级说明见[更新记录](apps/admin/CHANGELOG.md)。
 
 ## New API 多媒体接入
 
@@ -84,6 +85,8 @@ cp .env.example .env.production
 
 Windows / PowerShell：
 
+本节仅用于 Windows 本机开发。VPS 生产部署继续使用 `.env.production` 与 `docker-compose.prod.yml`，无需配置本地双环境端口。
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev.ps1
 ```
@@ -104,13 +107,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev.ps1
 | 后台 | http://127.0.0.1:3101 |
 | API | http://127.0.0.1:8180 |
 | Mock 模型网关 | http://127.0.0.1:3102 |
+| MinIO 控制台 | http://127.0.0.1:19001 |
 
 公开版的本地模板使用 Docker 项目名 `starai-open`，数据库、Redis 和 MinIO 分别使用独立的数据卷与 15432、16379、19000/19001 端口，可与使用默认端口的另一套开发环境同时运行。前台和后台使用 `127.0.0.1`，与使用 `localhost` 的环境分开保存登录 Cookie。
 
 应用端口可通过 `.env.local` 的 `WEB_PORT`、`ADMIN_PORT`、`API_PORT`、`MOCK_PORT` 调整。修改后需同步检查 `NEXT_PUBLIC_API_URL`、`NEW_API_BASE_URL`、`DATABASE_URL`、`REDIS_URL` 和对象存储地址。启动脚本的服务检查及地址输出会使用这些配置。
 
 `MINIO_IMAGE` 可指定 MinIO 镜像，本地模板使用 `cgr.dev/chainguard/minio:latest`。出现镜像站返回 403 时，先检查镜像来源及 Docker 镜像加速配置。切勿为了解决拉取失败执行 `down -v`，该命令会删除数据卷。
-| MinIO 控制台 | http://localhost:9001 |
 
 默认开发账号：
 

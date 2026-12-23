@@ -105,7 +105,7 @@ const STORAGE_ITEMS: ConfigItem[] = [
   { key: "storage_bucket", label: "Bucket 名称", type: "text" },
   { key: "storage_public_url", label: "公开访问域名", type: "text", hint: "如 https://cdn.example.com。留空时按 Endpoint 自动生成。" },
   { key: "storage_use_ssl", label: "使用 HTTPS/SSL", type: "checkbox" },
-  { key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。大于 0 时，新作品会写入过期时间，清理任务会删除记录和对象存储文件。" },
+  { key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。设置为 7 时，按创建时间清理超过 7 天的历史及新生成作品和文件，原永久保留的作品也适用。广场作品和上传素材保留，已删除内容无法恢复。" },
 ];
 
 interface SmtpProvider {
@@ -1522,7 +1522,7 @@ export default function SystemConfigPage() {
               </div>
             )}
             {!storageUsesEnv && STORAGE_ITEMS.map((item) => renderItem(item, item.key === "storage_public_url" ? "md:col-span-2" : ""))}
-            {storageUsesEnv && renderItem({ key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。大于 0 时，新作品会写入过期时间，清理任务会删除记录和已保存文件。" }, "md:col-span-2")}
+            {storageUsesEnv && renderItem({ key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。设置为 7 时，按创建时间清理超过 7 天的历史及新生成作品和文件，原永久保留的作品也适用。广场作品和上传素材保留，已删除内容无法恢复。" }, "md:col-span-2")}
           </div>
         </section>
 

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starai/api/internal/util"
 )
@@ -155,94 +154,6 @@ func (s *WorksService) DeleteWithStorage(ctx context.Context, userID int64, publ
 		}
 	}
 	return s.Delete(ctx, userID, publicID)
-}
-
-func (s *WorksService) CleanupExpired(ctx context.Context, store ObjectDeleter, limit int) (int, error) {
-	if limit <= 0 {
-		limit = 200
-	}
-	rows, err := s.db.Query(ctx, `
-		SELECT w.public_id, w.user_id, w.type, w.title, w.prompt, w.thumbnail_url, w.metadata, COALESCE(t.output, '{}'::jsonb), w.expires_at, w.created_at
-		FROM works w
-		LEFT JOIN tasks t ON t.id = w.task_id
-		WHERE w.expires_at IS NOT NULL AND w.expires_at <= now()
-		  AND NOT EXISTS (SELECT 1 FROM gallery_items g WHERE g.work_id = w.id)
-		ORDER BY w.expires_at ASC LIMIT $1`, limit)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	type expiredWork struct {
-		work   WorkDTO
-		userID int64
-	}
-	var items []expiredWork
-	for rows.Next() {
-		var w WorkDTO
-		var userID int64
-		var meta []byte
-		var taskOutput []byte
-		var created time.Time
-		var expires *time.Time
-		if err := rows.Scan(&w.PublicID, &userID, &w.Type, &w.Title, &w.Prompt, &w.ThumbnailURL, &meta, &taskOutput, &expires, &created); err != nil {
-			return 0, err
-		}
-		json.Unmarshal(meta, &w.Metadata)
-		w.Metadata = mergeWorkMetadata(w.Metadata, taskOutput)
-		w.CreatedAt = created.Format(time.RFC3339)
-		if expires != nil {
-			es := expires.Format(time.RFC3339)
-			w.ExpiresAt = &es
-		}
-		items = append(items, expiredWork{work: w, userID: userID})
-	}
-	deletedCount := 0
-	for _, item := range items {
-		deleted, err := s.deleteExpired(ctx, item.userID, item.work.PublicID)
-		if err != nil {
-			return deletedCount, err
-		}
-		if !deleted {
-			continue
-		}
-		if store != nil {
-			for _, key := range WorkStorageKeys(&item.work, store) {
-				_ = store.Delete(ctx, key)
-			}
-		}
-		deletedCount++
-	}
-	return deletedCount, nil
-}
-
-func (s *WorksService) deleteExpired(ctx context.Context, userID int64, publicID string) (bool, error) {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	var assetID *int64
-	err = tx.QueryRow(ctx, `
-		DELETE FROM works w
-		WHERE w.public_id=$1 AND w.user_id=$2
-		  AND w.expires_at IS NOT NULL AND w.expires_at <= now()
-		  AND NOT EXISTS (SELECT 1 FROM gallery_items g WHERE g.work_id = w.id)
-		RETURNING w.asset_id`, publicID, userID).Scan(&assetID)
-	if err == pgx.ErrNoRows {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if assetID != nil {
-		if _, err = tx.Exec(ctx, `DELETE FROM assets WHERE id=$1 AND user_id=$2 AND NOT EXISTS (SELECT 1 FROM works WHERE asset_id=$1)`, *assetID, userID); err != nil {
-			return false, err
-		}
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // ParseWorkRetentionDays normalizes the JSON-decoded system setting.

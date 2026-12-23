@@ -252,19 +252,30 @@ func newLocalStore(publicURL string) (storage.Store, string, error) {
 }
 
 func startExpiredWorksCleaner(ctx context.Context, worksSvc *service.WorksService, storageClient storage.Store) {
+	if storageClient == nil {
+		log.Printf("expired works cleanup disabled: no storage client available")
+		return
+	}
 	run := func() {
-		n, err := worksSvc.CleanupExpired(ctx, storageClient, 500)
-		if err != nil {
-			log.Printf("expired works cleanup failed: %v", err)
-			return
-		}
-		if n > 0 {
-			log.Printf("expired works cleanup removed %d items", n)
+		batchCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		for batch := 0; batch < 10; batch++ {
+			n, err := worksSvc.CleanupExpired(batchCtx, storageClient, 200)
+			if n > 0 {
+				log.Printf("expired works cleanup removed %d items", n)
+			}
+			if err != nil {
+				log.Printf("expired works cleanup failed (records retained for retry): %v", err)
+				return
+			}
+			if n < 200 {
+				return
+			}
 		}
 	}
 	go func() {
 		run()
-		ticker := time.NewTicker(time.Hour)
+		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {

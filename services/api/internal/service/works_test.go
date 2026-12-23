@@ -72,8 +72,9 @@ func TestGalleryWorksArePermanentAndSkippedByCleanup(t *testing.T) {
 	defer pool.Close()
 	if _, err = pool.Exec(ctx, `
 		CREATE TABLE models (id BIGINT PRIMARY KEY, code TEXT);
-		CREATE TABLE tasks (id BIGINT PRIMARY KEY, output JSONB NOT NULL DEFAULT '{}');
-		CREATE TABLE assets (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL);
+		CREATE TABLE tasks (id BIGINT PRIMARY KEY, output JSONB NOT NULL DEFAULT '{}', input JSONB NOT NULL DEFAULT '{}', status TEXT DEFAULT 'succeeded');
+		CREATE TABLE assets (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, object_key TEXT);
+		CREATE TABLE system_configs (key TEXT PRIMARY KEY, value JSONB);
 		CREATE TABLE works (
 			id BIGSERIAL PRIMARY KEY, public_id TEXT UNIQUE NOT NULL, user_id BIGINT NOT NULL,
 			task_id BIGINT, model_id BIGINT, asset_id BIGINT, type TEXT NOT NULL,

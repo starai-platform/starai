@@ -6653,12 +6653,41 @@ func (h *Handler) AdminListWorks(c *gin.Context) {
 }
 
 func (h *Handler) AdminGetConfigs(c *gin.Context) {
-	cfg, err := h.admin.GetSystemConfigs(c.Request.Context())
+	keys, err := configReadKeys(c.Query("keys"))
+	if err != nil {
+		util.BadRequest(c, err.Error())
+		return
+	}
+	exclude, err := configReadKeys(c.Query("exclude"))
+	if err != nil {
+		util.BadRequest(c, err.Error())
+		return
+	}
+	cfg, err := h.admin.GetFilteredSystemConfigs(c.Request.Context(), keys, exclude)
 	if err != nil {
 		util.InternalError(c, err.Error())
 		return
 	}
 	util.OK(c, cfg)
+}
+
+func configReadKeys(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 128 {
+		return nil, errors.New("配置字段数量过多")
+	}
+	keys := make([]string, 0, len(parts))
+	for _, part := range parts {
+		key := strings.TrimSpace(part)
+		if key == "" || len(key) > 128 {
+			return nil, errors.New("配置字段无效")
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 func (h *Handler) AdminUpdateConfig(c *gin.Context) {

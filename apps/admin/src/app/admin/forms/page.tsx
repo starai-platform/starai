@@ -52,7 +52,7 @@ export default function FormsPage() {
     "/forms?" + new URLSearchParams({ q: query, status, page: String(page), page_size: String(pageSize) }),
     refresh,
   );
-  const config = useRequest<{ site_base_url?: string }>("/system-configs");
+  const config = useRequest<{ site_base_url?: string }>("/system-configs?keys=site_base_url");
   const base = config.data?.site_base_url || "";
 
   async function change(form: UniversalForm, command: "copy" | "pause" | "resume" | "archive") {

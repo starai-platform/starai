@@ -16,14 +16,17 @@ test("returning to the workbench reloads model menus and ignores stale or failed
   const listeners = new Map();
   const requests = [];
   let current;
+  let failed;
+  let workspaceLoads = 0;
   const events = {
     addEventListener: (name, handler) => listeners.set(name, handler),
     removeEventListener: (name, handler) => { if (listeners.get(name) === handler) listeners.delete(name); },
   };
   const request = (path, locale, options) => new Promise((resolve, reject) => requests.push({ path, locale, options, resolve, reject }));
-  const context = { activeModelCode: "seedance-2-5-10s", GENERAL_CREATIVE_AGENT_CODE: "agent", locale: "zh-CN", apiForLocaleCached: request, apiForLocale: request, setActiveModel: model => { current = model; }, window: events, document: { ...events, visibilityState: "visible" } };
+  const context = { activeModelCode: "seedance-2-5-10s", GENERAL_CREATIVE_AGENT_CODE: "agent", locale: "zh-CN", apiForLocaleCached: request, apiForLocale: request, setActiveModel: model => { current = model; }, setModelLoadFailed: value => { failed = value; }, loadModelWorkspace: async () => { workspaceLoads++; }, window: events, document: { ...events, visibilityState: "visible" } };
   vm.runInNewContext(ts.transpileModule(`var cleanup = (${effect})();`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   assert.equal(requests.length, 1);
+  assert.equal(workspaceLoads, 1, "workspace code starts loading while the first metadata request is still pending");
   listeners.get("focus")();
   listeners.get("visibilitychange")();
   assert.equal(requests.length, 2, "focus and visibility events must share a pending refresh");
@@ -43,6 +46,7 @@ test("returning to the workbench reloads model menus and ignores stale or failed
   requests[2].reject(new Error("offline"));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(current, fresh, "a failed background refresh must preserve the active workspace");
+  assert.equal(failed, false, "a background failure must not replace a usable model with an error screen");
   listeners.get("focus")();
   context.cleanup();
   requests[3].resolve({ modes: [] });

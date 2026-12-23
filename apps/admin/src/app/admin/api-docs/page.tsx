@@ -169,7 +169,7 @@ export default function AdminApiDocsPage() {
   const load = () => {
     adminApi<{ items: APIDoc[] }>("/api-docs").then((r) => setDocs(r.items || []));
     adminApi<AdminModel[]>("/models").then(setModels);
-    adminApi<Record<string, unknown>>("/system-configs").then((cfg) => {
+    adminApi<Record<string, unknown>>("/system-configs?keys=site_base_url,api_docs_enabled,api_docs_operations").then((cfg) => {
       if (typeof cfg.site_base_url === "string") setSiteBaseURL(cfg.site_base_url.trim().replace(/\/+$/, ""));
       setApiDocsEnabled(cfg.api_docs_enabled !== false);
       if (cfg.api_docs_operations && typeof cfg.api_docs_operations === "object") {

@@ -1485,18 +1485,44 @@ func (s *AdminService) ListCardBatches(ctx context.Context) ([]CardBatchDTO, err
 }
 
 func (s *AdminService) GetSystemConfigs(ctx context.Context) (map[string]interface{}, error) {
-	result, err := s.GetRawSystemConfigs(ctx)
+	return s.GetFilteredSystemConfigs(ctx, nil, nil)
+}
+
+// Filter in SQL so pages that need a few settings never fetch or decode the
+// potentially large translation dictionary. All admin reads still mask secrets.
+func (s *AdminService) GetFilteredSystemConfigs(ctx context.Context, keys, exclude []string) (map[string]interface{}, error) {
+	if len(keys) == 0 {
+		keys = nil
+	}
+	if len(exclude) == 0 {
+		exclude = nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT key,value FROM system_configs
+		WHERE ($1::text[] IS NULL OR key=ANY($1))
+		  AND ($2::text[] IS NULL OR NOT(key=ANY($2)))`, keys, exclude)
 	if err != nil {
 		return nil, err
 	}
-	for key, v := range result {
+	defer rows.Close()
+	result := make(map[string]interface{})
+	for rows.Next() {
+		var key string
+		var raw []byte
+		if err := rows.Scan(&key, &raw); err != nil {
+			return nil, err
+		}
+		var value interface{}
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return nil, err
+		}
 		if isSensitiveConfigKey(key) {
-			if text, ok := v.(string); ok && strings.TrimSpace(text) != "" {
-				result[key] = maskAdminSecret(text)
+			if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+				value = maskAdminSecret(text)
 			}
 		}
+		result[key] = value
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *AdminService) GetRawSystemConfigs(ctx context.Context) (map[string]interface{}, error) {

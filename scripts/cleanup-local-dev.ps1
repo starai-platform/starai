@@ -137,9 +137,12 @@ Info "Stopping local StarAI dev processes"
 Stop-StarAIProcesses
 
 $composeFile = Join-Path $Root "infra/docker/docker-compose.yml"
+$composeArgs = @("-f", $composeFile)
+$project = Get-EnvValue $envLocal "COMPOSE_PROJECT_NAME"
+if ($project) { $composeArgs += @("-p", $project) }
 if (Get-Command docker -ErrorAction SilentlyContinue) {
-  $label = "docker compose -f `"$composeFile`" down -v --remove-orphans"
-  $code = Invoke-External { docker compose -f $composeFile down -v --remove-orphans } $label
+  $label = "docker compose $($composeArgs -join ' ') down -v --remove-orphans"
+  $code = Invoke-External { docker compose @composeArgs down -v --remove-orphans } $label
   if ($code -ne 0) {
     Warn "Docker compose cleanup failed. If Docker Desktop is not running, start it and rerun this script."
   }

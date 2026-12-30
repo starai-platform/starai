@@ -174,6 +174,8 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   const [modelCategoryCodes, setModelCategoryCodes] = useState<string[]>([]);
   const [activeModelCode, setActiveModelCode] = useState<string | undefined>(selectedModelCode);
   const [activeModel, setActiveModel] = useState<Model | null>(null);
+  const [modelLoadFailed, setModelLoadFailed] = useState(false);
+  const [modelRetry, setModelRetry] = useState(0);
   const [modelPrompt, setModelPrompt] = useState("");
   const [promptNonce, setPromptNonce] = useState(0);
   const [seedanceMenuOpen, setSeedanceMenuOpen] = useState(false);
@@ -352,6 +354,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   }, [models, creativeAgent, creativeAgentLoaded, activeModelCode, category, section, isMobile]);
 
   useEffect(() => {
+    setModelLoadFailed(false);
     if (!activeModelCode) {
       setActiveModel(null);
       return;
@@ -360,6 +363,8 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
       setActiveModel(null);
       return;
     }
+    // Direct links need the same parallel code/data loading as sidebar clicks.
+    void loadModelWorkspace().catch(() => {});
     let active = true;
     let request = 0;
     let refreshPending = false;
@@ -367,11 +372,19 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
       if (refresh && refreshPending) return;
       if (refresh) refreshPending = true;
       const current = ++request;
-      const path = `/api/models/${activeModelCode}`;
+      const path = `/api/models/${encodeURIComponent(activeModelCode)}`;
       const response = refresh ? apiForLocale<Model>(path, locale, { cache: "no-store" }) : apiForLocaleCached<Model>(path, locale);
-      response.then((item) => { if (active && current === request) setActiveModel(item || null); })
+      response.then((item) => {
+        if (active && current === request) {
+          setActiveModel(item || null);
+          setModelLoadFailed(!item);
+        }
+      })
         .catch((error) => {
-          if (active && current === request && !refresh && error?.name !== "AbortError") setActiveModel(null);
+          if (active && current === request && !refresh && error?.name !== "AbortError") {
+            setActiveModel(null);
+            setModelLoadFailed(true);
+          }
         }).finally(() => { if (refresh) refreshPending = false; });
     };
     const refreshModel = () => { if (document.visibilityState === "visible") loadModel(true); };
@@ -383,7 +396,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
       window.removeEventListener("focus", refreshModel);
       document.removeEventListener("visibilitychange", refreshModel);
     };
-  }, [activeModelCode, locale]);
+  }, [activeModelCode, locale, modelRetry]);
 
   useEffect(() => {
     if (!isWorkbench || section !== "agents") return;
@@ -428,7 +441,17 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
     return () => document.removeEventListener("pointerdown", onDocClick, true);
   }, [seedanceMenuOpen]);
 
+  const warmModel = (code: string) => {
+    void apiForLocaleCached<Model>(`/api/models/${encodeURIComponent(code)}`, locale).catch(() => {});
+    void loadModelWorkspace().catch(() => {});
+  };
+
   const openModel = (code: string) => {
+    if (code !== activeModelCode) {
+      setModelLoadFailed(false);
+      setActiveModel(null);
+    }
+    warmModel(code);
     setModelPrompt("");
     setActiveModelCode(code);
     setSection("models");
@@ -692,7 +715,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                       </div>
                     </button>
                     {seedanceMenuOpen && (
-                      <SeedanceVariantMenu models={entry.models} activeCode={activeModelCode} onSelect={openModel} />
+                      <SeedanceVariantMenu models={entry.models} activeCode={activeModelCode} onSelect={openModel} onIntent={warmModel} />
                     )}
                   </div>
                 );
@@ -711,6 +734,8 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                 <button
                   key={model.code}
                   data-active={selected ? "true" : "false"}
+                  onPointerEnter={() => { if (!selected) warmModel(model.code); }}
+                  onFocus={() => { if (!selected) warmModel(model.code); }}
                   onClick={() => openModel(model.code)}
                   className={clsx(
                     "tech-list-card w-full text-left p-3 rounded-2xl transition duration-200 group",
@@ -1064,7 +1089,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   if (!isWorkbench) {
     const hideSubpageRail = pathname === "/app/api-docs";
     return (
-      <div className="flex flex-col h-screen bg-[#EEF1F6] dark:bg-gray-950">
+      <div className="flex min-h-0 flex-1 flex-col bg-[#EEF1F6] dark:bg-gray-950">
         {renderMobileTopBar(
             subpageLabel(SUBPAGE_LINKS.find((l) => pathname.startsWith(l.href) && l.href !== "/app")?.href || "/app") ||
             site_name ||
@@ -1100,7 +1125,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
           )}
           <main className={clsx("relative flex-1 min-w-0 dark:bg-gray-950", hideSubpageRail ? "overflow-hidden" : "overflow-auto")}>
             {!hideSubpageRail && (
-              <div className="pointer-events-none fixed right-5 top-4 z-40 hidden items-center gap-2 lg:flex">
+              <div className="pointer-events-none fixed right-5 top-[calc(var(--banner-height,0px)+1rem)] z-40 hidden items-center gap-2 lg:flex">
                 <div className="pointer-events-auto">
                   <WorkbenchTopActions onRecharge={() => setShowRecharge(true)} />
                 </div>
@@ -1124,7 +1149,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   const showDesktopHeader = section === "models" && !activeModelCode;
 
   return (
-    <div className="flex h-[100dvh] bg-[#EEF1F6] overflow-hidden dark:bg-gray-950">
+    <div className="flex min-h-0 flex-1 bg-[#EEF1F6] overflow-hidden dark:bg-gray-950">
       <aside
         className={clsx(
           "hidden lg:flex bg-white border-r border-gray-100 flex-col shrink-0 transition-all duration-300 shadow-[2px_0_12px_rgba(0,0,0,0.04)] dark:bg-gray-900 dark:border-white/10 dark:shadow-none",
@@ -1186,7 +1211,15 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                   onRecharge={() => setShowRecharge(true)}
                 />
               ) : (
-                <div className="flex-1 flex items-center justify-center text-gray-400 text-sm">{t("common.selectModel")}</div>
+                <div role="status" className="flex-1 flex items-center justify-center gap-3 text-gray-400 text-sm">
+                  {activeModelCode && modelLoadFailed ? <>
+                    <span>{t("canvas.loadFailed")}</span>
+                    <button type="button" onClick={() => setModelRetry((n) => n + 1)} className="rounded-xl border border-gray-200 px-3 py-2 text-gray-600 hover:bg-white dark:border-white/20 dark:text-gray-300 dark:hover:bg-white/5">{t("common.retry")}</button>
+                  </> : <>
+                    {activeModelCode && <span className="h-5 w-5 animate-spin rounded-full border-2 border-gray-200 border-t-primary dark:border-white/20 dark:border-t-primary" />}
+                    {t(activeModelCode ? "common.loading" : "common.selectModel")}
+                  </>}
+                </div>
               ))}
 
             {section === "agents" &&

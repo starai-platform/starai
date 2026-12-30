@@ -2,6 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useState } from "react";
+import { AnnouncementBanner } from "@/components/AnnouncementBanner";
 import { AppShell } from "@/components/AppShell";
 import { ForcedAnnouncementModal } from "@/components/ForcedAnnouncementModal";
 import { apiCached } from "@/lib/api";
@@ -76,9 +77,10 @@ export default function AppLayoutClient({ children, defaultTheme, initialSession
   }
 
   return (
-    <>
+    <div className="flex h-[100dvh] min-h-0 flex-col overflow-hidden">
+      <AnnouncementBanner placement="workbench" />
       <AppShell selectedModelCode={selectedModelCode} selectedAgentCode={selectedAgentCode} initialUser={initialSession?.user || null} initialWallet={initialWallet}>{children}</AppShell>
       <ForcedAnnouncementModal />
-    </>
+    </div>
   );
 }

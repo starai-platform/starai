@@ -2,7 +2,7 @@
 
 ## 1. 数据库迁移
 
-- [x] 1.1 新增 `infra/migrations/160_partner_program.up.sql` / `.down.sql`：按 design 第 1 节建表（partners、partner_codes、partner_invites、partner_attributions、partner_commissions、partner_order_refunds、partner_adjustments、partner_statements、partner_balances、partner_balance_transactions、partner_rate_changes）及唯一约束、索引，插入三个 `system_configs` 默认值；更新 `checksums.sha256`。验证：`node scripts/verify-migrations.js` 通过；在 `starai_test` 上 up → down → up 成功。
+- [x] 1.1 新增 `infra/migrations/162_partner_program.up.sql` / `.down.sql`：按 design 第 1 节建表（partners、partner_codes、partner_invites、partner_attributions、partner_commissions、partner_order_refunds、partner_adjustments、partner_statements、partner_balances、partner_balance_transactions、partner_rate_changes）及唯一约束、索引，插入三个 `system_configs` 默认值；更新 `checksums.sha256`。验证：`node scripts/verify-migrations.js` 通过；在 `starai_test` 上 up → down → up 成功。
 
 ## 2. 代理身份与推广码（服务层）
 

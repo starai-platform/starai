@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +121,22 @@ func main() {
 		}
 	}
 	startExpiredWorksCleaner(ctx, worksSvc, storageClient)
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			cleanCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			if _, err := opsSvc.PurgeExpiredFormData(cleanCtx); err != nil {
+				log.Printf("form retention cleanup failed: %v", err)
+			}
+			cancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	agentSvc := service.NewAgentService(pool, billingSvc, qClient, storageClient)
 	agentSvc.SetEntitlements(entitlementSvc)
 	startBillingReconciler(ctx, opsSvc, billingSvc, agentSvc)
@@ -146,9 +165,9 @@ func main() {
 	r.Use(gin.Recovery())
 	r.Use(middleware.RequestID(), middleware.RequestLog(), middleware.Metrics())
 	r.Use(cors.New(cors.Config{
-		AllowOrigins:     []string{"http://localhost:3000", "http://localhost:3001", "http://127.0.0.1:3000", "http://127.0.0.1:3001"},
+		AllowOrigins:     localCORSOrigins(cfg.AppEnv),
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Locale", "Accept-Language", "X-API-Key", "Anthropic-Version", "X-Goog-Api-Key"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Locale", "Accept-Language", "X-API-Key", "Anthropic-Version", "X-Goog-Api-Key", "Idempotency-Key"},
 		AllowCredentials: true,
 	}))
 	if localRoot == "" {
@@ -188,6 +207,29 @@ func main() {
 	}
 }
 
+func localCORSOrigins(appEnv string) []string {
+	origins := []string{"http://localhost:3000", "http://localhost:3001", "http://127.0.0.1:3000", "http://127.0.0.1:3001"}
+	if strings.EqualFold(strings.TrimSpace(appEnv), "production") {
+		return origins
+	}
+	for _, key := range []string{"WEB_PORT", "ADMIN_PORT"} {
+		port, err := strconv.ParseUint(strings.TrimSpace(os.Getenv(key)), 10, 16)
+		if err != nil || port == 0 {
+			continue
+		}
+		for _, host := range []string{"localhost", "127.0.0.1"} {
+			origin := "http://" + host
+			if port != 80 { // Browsers omit the default HTTP port in Origin.
+				origin += ":" + strconv.FormatUint(port, 10)
+			}
+			if !slices.Contains(origins, origin) {
+				origins = append(origins, origin)
+			}
+		}
+	}
+	return origins
+}
+
 func portBaseURL(port string) string {
 	if port == "" {
 		port = "8080"
@@ -217,19 +259,30 @@ func newLocalStore(publicURL string) (storage.Store, string, error) {
 }
 
 func startExpiredWorksCleaner(ctx context.Context, worksSvc *service.WorksService, storageClient storage.Store) {
+	if storageClient == nil {
+		log.Printf("expired works cleanup disabled: no storage client available")
+		return
+	}
 	run := func() {
-		n, err := worksSvc.CleanupExpired(ctx, storageClient, 500)
-		if err != nil {
-			log.Printf("expired works cleanup failed: %v", err)
-			return
-		}
-		if n > 0 {
-			log.Printf("expired works cleanup removed %d items", n)
+		batchCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		for batch := 0; batch < 10; batch++ {
+			n, err := worksSvc.CleanupExpired(batchCtx, storageClient, 200)
+			if n > 0 {
+				log.Printf("expired works cleanup removed %d items", n)
+			}
+			if err != nil {
+				log.Printf("expired works cleanup failed (records retained for retry): %v", err)
+				return
+			}
+			if n < 200 {
+				return
+			}
 		}
 	}
 	go func() {
 		run()
-		ticker := time.NewTicker(time.Hour)
+		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {

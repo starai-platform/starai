@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: starai
       POSTGRES_DB: starai
     ports:
-      - "5432:5432"
+      - "${POSTGRES_BIND_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,7 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${REDIS_BIND_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -52,14 +52,14 @@ services:
       start_period: 30s
 
   minio:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-minio/minio:latest}
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: starai
       MINIO_ROOT_PASSWORD: starai123
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${MINIO_BIND_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_BIND_PORT:-9001}:9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -73,7 +73,7 @@ services:
       context: ../../services/mock-new-api
       dockerfile: Dockerfile
     ports:
-      - "3002:3002"
+      - "${MOCK_PORT:-3002}:3002"
     environment:
       PORT: 3002
       MOCK_FAILURE_RATE: "0"
@@ -83,7 +83,7 @@ services:
       context: ../../services/api
       dockerfile: Dockerfile
     ports:
-      - "8080:8080"
+      - "${API_PORT:-8080}:8080"
     environment:
       DATABASE_URL: postgres://starai:starai@postgres:5432/starai?sslmode=disable
       REDIS_URL: redis://redis:6379/0
@@ -92,7 +92,7 @@ services:
       MINIO_SECRET_KEY: starai123
       MINIO_BUCKET: starai-works
       MINIO_USE_SSL: "false"
-      MINIO_PUBLIC_URL: http://localhost:9000
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-http://localhost:9000}
       JWT_SECRET: dev-jwt-secret-starai
       ADMIN_JWT_SECRET: dev-admin-jwt-secret
       MODEL_ROUTE_CIPHER_KEY: dev-model-route-cipher-key

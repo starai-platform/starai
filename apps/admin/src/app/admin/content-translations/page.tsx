@@ -75,7 +75,7 @@ export default function ContentTranslationsPage() {
   }, [load]);
 
   useEffect(() => {
-    Promise.all([adminApi<ModelRow[]>("/models"), adminApi<Record<string, unknown>>("/system-configs")]).then(([items, cfg]) => {
+    Promise.all([adminApi<ModelRow[]>("/models"), adminApi<Record<string, unknown>>("/system-configs?keys=i18n_translation_model_code,i18n_auto_translate_enabled")]).then(([items, cfg]) => {
       const chatModels = (items || []).filter((item) => item.is_enabled && item.request_mode === "chat_completions");
       setModels(chatModels);
       const configured = String(cfg.i18n_translation_model_code || "");

@@ -9,10 +9,12 @@ export function SeedanceVariantMenu({
   models,
   activeCode,
   onSelect,
+  onIntent,
 }: {
   models: Model[];
   activeCode?: string;
   onSelect: (code: string) => void;
+  onIntent?: (code: string) => void;
 }) {
   const { t, td } = useI18n();
   return (
@@ -25,6 +27,8 @@ export function SeedanceVariantMenu({
             key={model.code}
             type="button"
             role="menuitem"
+            onPointerEnter={() => { if (!selected) onIntent?.(model.code); }}
+            onFocus={() => { if (!selected) onIntent?.(model.code); }}
             onClick={() => onSelect(model.code)}
             className={clsx(
               "flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm transition",

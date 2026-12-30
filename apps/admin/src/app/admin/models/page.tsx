@@ -698,7 +698,7 @@ export default function ModelsPage() {
   };
   const loadLanguages = async () => {
     setLanguageErr("");
-    const cfg = await adminApi<Record<string, unknown>>("/system-configs");
+    const cfg = await adminApi<Record<string, unknown>>("/system-configs?keys=generation_languages");
     setLanguageRows(normalizeLanguageRows(cfg.generation_languages));
   };
   const openLanguageManager = async () => {

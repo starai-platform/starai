@@ -24,6 +24,7 @@ const nextConfig: NextConfig = {
     return [
       { source: "/app/:path*", headers: noStoreHeaders },
       { source: "/auth/:path*", headers: noStoreHeaders },
+      { source: "/f/:path*", headers: noStoreHeaders },
     ];
   },
 };

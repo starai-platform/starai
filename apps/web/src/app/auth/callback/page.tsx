@@ -1,40 +1,47 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import type { User } from "@starai/shared-types";
 import { useI18n } from "@/i18n/I18nProvider";
+import { consumeOAuthForm } from "@/lib/form-login";
+import { formLabels } from "@/components/forms/labels";
 
 export default function OAuthCallbackPage() {
   const router = useRouter();
   const { setAuth } = useAuthStore();
-  const { ts } = useI18n();
+  const { ts, locale } = useI18n();
   const [error, setError] = useState("");
+  const destination = useRef<string | null>(null);
 
   useEffect(() => {
+    destination.current ??= consumeOAuthForm();
     const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const errMsg = hash.get("error");
     const session = hash.get("session");
     if (errMsg) {
-      setError(decodeURIComponent(errMsg));
+      setError(errMsg);
       return;
     }
     if (!session) {
       setError(ts("缺少登录凭证，请重新登录"));
       return;
     }
-    localStorage.setItem("starai_session", "1");
+    let active = true;
     api<User>("/api/me")
       .then((user) => {
+        if (!active) return;
         setAuth("", user);
-        router.replace("/app");
+        router.replace(destination.current || "/app");
       })
       .catch((e) => {
-        localStorage.removeItem("starai_session");
+        if (!active) return;
+        try { localStorage.removeItem("starai_session"); } catch { /* storage disabled */ }
         setError(e instanceof Error ? e.message : ts("登录失败，请重试"));
       });
+    return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -47,10 +54,10 @@ export default function OAuthCallbackPage() {
             <div className="text-base font-semibold text-gray-900">{ts("登录失败")}</div>
             <div className="text-sm text-gray-500 mt-2 break-all">{error}</div>
             <button
-              onClick={() => router.replace("/")}
+              onClick={() => router.replace(destination.current || "/")}
               className="mt-6 w-full py-3 rounded-xl bg-primary text-dark font-semibold hover:bg-primary/90 transition"
             >
-              {ts("返回首页重新登录")}
+              {destination.current ? formLabels(locale).back : ts("返回首页重新登录")}
             </button>
           </>
         ) : (

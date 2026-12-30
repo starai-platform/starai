@@ -6,15 +6,8 @@ import { BellRing, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/i18n/I18nProvider";
 
-interface Announcement {
-  id: number;
-  title: string;
-  content: string;
-  level: string;
-  is_published: boolean;
-  is_forced?: boolean;
-  created_at: string;
-}
+import type { Announcement } from "@starai/shared-types";
+import { AnnouncementLink } from "./AnnouncementBanner";
 
 const ACK_KEY = "starai_forced_announcement_ack";
 export const SKIP_FORCED_ANNOUNCEMENT_ONCE_KEY = "starai_skip_forced_announcement_once";
@@ -133,6 +126,7 @@ export function ForcedAnnouncementModal() {
         <div className="px-5 py-5">
           <h2 className="text-xl font-bold text-gray-950 dark:text-white">{current.title}</h2>
           <div className="mt-3 max-h-[45vh] overflow-y-auto whitespace-pre-wrap text-sm leading-7 text-gray-600 dark:text-gray-300">{current.content}</div>
+          <AnnouncementLink item={current} />
         </div>
         <div className="flex justify-end border-t border-gray-100 bg-gray-50 px-5 py-4 dark:border-white/10 dark:bg-gray-950/50">
           <button type="button" onClick={close} className="rounded-xl bg-gray-950 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800 dark:bg-primary dark:text-dark dark:hover:bg-primary/90">

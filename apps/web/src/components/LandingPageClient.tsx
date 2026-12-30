@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { AnnouncementBanner } from "./AnnouncementBanner";
 import Image from "next/image";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -784,7 +785,8 @@ export default function LandingPageClient() {
   );
 
   return (
-    <div className="min-h-screen overflow-hidden bg-[#0f1210] text-white">
+    <div className="min-h-screen overflow-x-clip bg-[#0f1210] text-white">
+      <AnnouncementBanner placement="home" />
       <style jsx global>{`
         @keyframes landingBlink {
           0%,
@@ -848,7 +850,7 @@ export default function LandingPageClient() {
           }
         }
       `}</style>
-      <section className="relative min-h-screen overflow-hidden bg-[#071316]">
+      <section className="relative isolate min-h-screen overflow-hidden bg-[#071316]">
         <InteractiveHeroCanvas />
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_20%_15%,rgba(18,214,163,.16),transparent_34%),radial-gradient(ellipse_at_82%_28%,rgba(146,107,255,.15),transparent_32%),linear-gradient(180deg,rgba(7,19,22,.05),rgba(15,18,16,.94)_88%)]" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-[linear-gradient(180deg,transparent,rgba(15,18,16,.96))]" />

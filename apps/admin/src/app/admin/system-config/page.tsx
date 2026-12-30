@@ -107,7 +107,7 @@ const STORAGE_ITEMS: ConfigItem[] = [
   { key: "storage_bucket", label: "Bucket 名称", type: "text" },
   { key: "storage_public_url", label: "公开访问域名", type: "text", hint: "如 https://cdn.example.com。留空时按 Endpoint 自动生成。" },
   { key: "storage_use_ssl", label: "使用 HTTPS/SSL", type: "checkbox" },
-  { key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。大于 0 时，新作品会写入过期时间，清理任务会删除记录和对象存储文件。" },
+  { key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。设置为 7 时，按创建时间清理超过 7 天的历史及新生成作品和文件，原永久保留的作品也适用。广场作品和上传素材保留，已删除内容无法恢复。" },
 ];
 
 interface SmtpProvider {
@@ -290,6 +290,7 @@ export default function SystemConfigPage() {
   const [uiLanguageRows, setUiLanguageRows] = useState<UILanguageRow[]>(DEFAULT_UI_LANGUAGES);
   const [uiLanguageErr, setUiLanguageErr] = useState("");
   const [translationOpen, setTranslationOpen] = useState(false);
+  const [translationLoading, setTranslationLoading] = useState(false);
   const [translationRows, setTranslationRows] = useState<UITranslationRow[]>([]);
   const [translationLocale, setTranslationLocale] = useState("en-US");
   const [translationSearch, setTranslationSearch] = useState("");
@@ -308,7 +309,7 @@ export default function SystemConfigPage() {
   const [changelogErr, setChangelogErr] = useState("");
 
   useEffect(() => {
-    adminApi<Record<string, unknown>>("/system-configs").then((cfg) => {
+    adminApi<Record<string, unknown>>("/system-configs?exclude=ui_translation_overrides").then((cfg) => {
       const customerServiceEnabled =
         cfg.customer_service_enabled === undefined
           ? true
@@ -370,8 +371,7 @@ export default function SystemConfigPage() {
         image_captcha_enabled: cfg.image_captcha_enabled === undefined ? true : !(cfg.image_captcha_enabled === false || cfg.image_captcha_enabled === 0 || String(cfg.image_captcha_enabled).toLowerCase() === "false"),
       });
       setUiLanguageRows(normalizeUILanguageRows(cfg.ui_languages));
-      setTranslationRows(normalizeTranslationRows(cfg.ui_translation_overrides));
-    });
+    }).catch((err) => setSaveErr(err instanceof Error ? err.message : "配置读取失败，请刷新重试"));
   }, []);
 
   useEffect(() => {
@@ -432,6 +432,22 @@ export default function SystemConfigPage() {
   };
 
   const zhLabelForTranslationKey = (key: string) => translationSourceLabels[key] || UI_TRANSLATION_ZH_LABELS[key] || "";
+
+  const openTranslationManager = async () => {
+    setTranslationLoading(true);
+    setSaveErr("");
+    try {
+      const cfg = await adminApi<Record<string, unknown>>("/system-configs?keys=ui_translation_overrides");
+      setTranslationRows(normalizeTranslationRows(cfg.ui_translation_overrides));
+      setTranslationErr("");
+      setTranslationMsg("");
+      setTranslationOpen(true);
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : "翻译词典读取失败，请重试");
+    } finally {
+      setTranslationLoading(false);
+    }
+  };
 
   const loadDynamicTranslationLabels = async () => {
     const labels: TranslationSourceLabels = {};
@@ -525,7 +541,6 @@ export default function SystemConfigPage() {
     setTranslationErr("");
     setTranslationMsg("");
     try {
-      setConfigs((prev) => ({ ...prev, ui_translation_overrides: payload }));
       await adminApi("/system-configs", { method: "PATCH", body: JSON.stringify({ ui_translation_overrides: payload }) });
       setTranslationRows(cleaned.rows);
       const removed = cleaned.removedZhCN + cleaned.removedEnChinese + cleaned.removedEmpty;
@@ -881,7 +896,7 @@ export default function SystemConfigPage() {
               <button type="button" onClick={() => setUiLanguageOpen(false)} className="rounded-xl border px-3 py-2 text-sm text-gray-500 hover:bg-gray-50">关闭</button>
             </div>
             <div className="mb-4 flex flex-wrap gap-2">
-              <button type="button" onClick={() => setTranslationOpen(true)} className="rounded-xl bg-gray-950 px-4 py-2 text-sm font-semibold text-white">翻译词典管理</button>
+              <button type="button" disabled={translationLoading} onClick={openTranslationManager} className="rounded-xl bg-gray-950 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{translationLoading ? "正在读取翻译词典..." : "翻译词典管理"}</button>
               <span className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-700">前台优先使用后台覆盖词典；空值不会覆盖内置词典。</span>
             </div>
             <div className="overflow-x-auto">
@@ -1532,7 +1547,7 @@ export default function SystemConfigPage() {
               </div>
             )}
             {!storageUsesEnv && STORAGE_ITEMS.map((item) => renderItem(item, item.key === "storage_public_url" ? "md:col-span-2" : ""))}
-            {storageUsesEnv && renderItem({ key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。大于 0 时，新作品会写入过期时间，清理任务会删除记录和已保存文件。" }, "md:col-span-2")}
+            {storageUsesEnv && renderItem({ key: "work_retention_days", label: "作品自动删除天数", type: "number", hint: "0 表示永久保留。设置为 7 时，按创建时间清理超过 7 天的历史及新生成作品和文件，原永久保留的作品也适用。广场作品和上传素材保留，已删除内容无法恢复。" }, "md:col-span-2")}
           </div>
         </section>
 

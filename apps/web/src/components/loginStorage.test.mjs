@@ -22,7 +22,7 @@ test("new user login and password completion navigate despite blocked optional s
       t: key => key, setLoading: () => {}, setError: value => { if (value) errors.push(value); },
       api: async () => ({ token: "fixture-cookie-login", user, is_new_user: true, needs_set_password: false }),
       setAuth: (_, value) => users.push(value), onClose: () => events.push("closed"),
-      SKIP_FORCED_ANNOUNCEMENT_ONCE_KEY: "optional-announcement",
+      SKIP_FORCED_ANNOUNCEMENT_ONCE_KEY: "optional-announcement", destination: "/app",
       window: { localStorage: { setItem: () => { throw new Error("storage disabled"); } }, location: { assign: url => events.push(url) } },
     };
     vm.runInNewContext(ts.transpileModule(`globalThis.submit = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
@@ -30,5 +30,9 @@ test("new user login and password completion navigate despite blocked optional s
     assert.deepEqual(events, ["closed", "/app"], `${name} did not complete navigation`);
     assert.deepEqual(errors, [], `${name} misreported a successful login`);
     if (name === "verifyEmail") assert.deepEqual(users, [user]);
+    events.length = 0;
+    context.destination = "/f/sample?source=banner";
+    await context.submit({ preventDefault() {} });
+    assert.deepEqual(events, ["closed", context.destination]);
   }
 });

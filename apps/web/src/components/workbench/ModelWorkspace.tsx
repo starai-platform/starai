@@ -30,7 +30,7 @@ import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, active
 import { chatAttachmentAccept, clampGenerationCount, imageCountLimit, isImageAttachment, modelAcceptsImages, webSearchLabel } from "@/lib/clientIssueFixes";
 import type { Model } from "@starai/shared-types";
 import type { MyEntitlementsResponse } from "@/components/subscription/types";
-import { groupSeedanceModels, isSeedanceFamilyModel } from "./seedanceFamily";
+import { groupSeedanceModels, videoFamilyId } from "./seedanceFamily";
 import { SeedanceVariantMenu } from "./SeedanceVariantMenu";
 import {
   buildAudioTaskParams,
@@ -1518,7 +1518,8 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   };
 
   useEffect(() => {
-    if (!isSeedanceFamilyModel(model)) {
+    const family = videoFamilyId(model);
+    if (!family) {
       setSeedanceFamily([]);
       return;
     }
@@ -1526,7 +1527,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     apiForLocaleCached<Model[]>("/api/models?category=video", locale)
       .then((items) => {
         if (!active) return;
-        const grouped = groupSeedanceModels(Array.isArray(items) ? items : []).find((entry) => entry.kind === "seedance");
+        const grouped = groupSeedanceModels(Array.isArray(items) ? items : []).find((entry) => entry.kind === "seedance" && entry.family === family);
         setSeedanceFamily(grouped?.kind === "seedance" ? grouped.models : []);
       })
       .catch(() => {
@@ -2336,7 +2337,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </button>
               {seedanceMenuOpen && (
                 <div className="absolute left-0 top-full z-[70] mt-2 w-[280px] max-w-[calc(100vw-2rem)]">
-                  <SeedanceVariantMenu models={seedanceFamily} activeCode={model.code} onSelect={openSeedanceModel} />
+                  <SeedanceVariantMenu models={seedanceFamily} activeCode={model.code} onSelect={openSeedanceModel} label={videoFamilyId(model) === "s2" ? "S2" : "Seedance"} />
                 </div>
               )}
             </div>

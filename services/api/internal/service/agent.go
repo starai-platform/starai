@@ -10,6 +10,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/starai/api/internal/billing"
 	"github.com/starai/api/internal/queue"
@@ -18,14 +19,46 @@ import (
 )
 
 type AgentService struct {
-	db      *pgxpool.Pool
-	billing *billing.Service
-	queue   *asynq.Client
-	storage storage.Store
+	db           *pgxpool.Pool
+	billing      *billing.Service
+	queue        *asynq.Client
+	storage      storage.Store
+	entitlements *EntitlementService
 }
 
 func NewAgentService(db *pgxpool.Pool, billing *billing.Service, q *asynq.Client, store storage.Store) *AgentService {
 	return &AgentService{db: db, billing: billing, queue: q, storage: store}
+}
+
+func (s *AgentService) SetEntitlements(e *EntitlementService) {
+	s.entitlements = e
+}
+
+func applyAgentTierResolution(snap TierSnapshot, inputs map[string]interface{}) {
+	if snap.TierSource == TierSourceDisabled || inputs == nil {
+		return
+	}
+	inputs["watermark"] = false
+	for _, key := range []string{"resolution", "quality"} {
+		raw, ok := inputs[key].(string)
+		if !ok || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if _, valid := NormalizeResolution(raw); !valid {
+			continue
+		}
+		decision, err := EnforceSubmit(snap, nil, SubmitRequest{
+			RequestMode:         "video",
+			Resolution:          raw,
+			ResolutionAutomatic: true,
+		})
+		if err == nil && decision.Resolution != "" {
+			inputs[key] = decision.Resolution
+			if decision.ResolutionCappedFrom != "" {
+				inputs["resolution_capped_from"] = decision.ResolutionCappedFrom
+			}
+		}
+	}
 }
 
 type WorkflowNode struct {
@@ -417,6 +450,22 @@ func (s *AgentService) CreateProject(ctx context.Context, userID int64, code str
 	if billingReservation <= 0 {
 		billingReservation = estimated
 	}
+	var snap *TierSnapshot
+	var snapJSON []byte
+	var tierCode *string
+	priority := QueuePriorityNormal
+	if s.entitlements != nil {
+		resolved, err := s.entitlements.Resolve(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		applyAgentTierResolution(resolved, inputs)
+		snap = &resolved
+		priority = resolved.QueuePriority
+		tc := resolved.TierCode
+		tierCode = &tc
+		snapJSON, _ = MarshalTierSnapshot(resolved)
+	}
 	publicID := util.NewPublicID("wfp")
 	inputsJSON, _ := json.Marshal(inputs)
 	var projectID int64
@@ -424,10 +473,15 @@ func (s *AgentService) CreateProject(ctx context.Context, userID int64, code str
 		if err := validateAgentSubmissionTx(ctx, tx, userID, inputs); err != nil {
 			return err
 		}
+		if snap != nil {
+			if err := s.entitlements.EnforceConcurrencyTx(ctx, tx, userID, *snap); err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, `
-			INSERT INTO workflow_projects (public_id, user_id, workflow_id, status, inputs, estimated_cost)
-			VALUES ($1,$2,$3,'pending',$4,$5) RETURNING id`,
-			publicID, userID, wfID, inputsJSON, estimated).Scan(&projectID)
+			INSERT INTO workflow_projects (public_id, user_id, workflow_id, status, inputs, estimated_cost, tier_code, tier_snapshot)
+			VALUES ($1,$2,$3,'pending',$4,$5,$6,$7) RETURNING id`,
+			publicID, userID, wfID, inputsJSON, estimated, tierCode, snapJSON).Scan(&projectID)
 	}); err != nil {
 		if errors.Is(err, billing.ErrInsufficientBalance) {
 			return s.createBalanceFailedProject(ctx, userID, wfID, publicID, inputsJSON, estimated)
@@ -439,7 +493,7 @@ func (s *AgentService) CreateProject(ctx context.Context, userID int64, code str
 			return nil, fmt.Errorf("attach workflow to comic project: %w", err)
 		}
 	}
-	if err := queue.EnqueueWorkflowTask(s.queue, queue.WorkflowTaskPayload{ProjectID: projectID, UserID: userID}); err != nil {
+	if err := queue.EnqueueWorkflowTaskWithPriority(s.queue, queue.WorkflowTaskPayload{ProjectID: projectID, UserID: userID}, priority); err != nil {
 		cleanupErr := s.billing.UnfreezeWithFinalize(ctx, userID, billingReservation, "workflow", publicID, func(tx pgx.Tx) error {
 			_, updateErr := tx.Exec(ctx, `UPDATE workflow_projects SET status='failed', error_message='入队失败', finished_at=now(), updated_at=now() WHERE id=$1`, projectID)
 			return updateErr
@@ -1925,6 +1979,22 @@ func (s *AgentService) retryProject(ctx context.Context, userID int64, publicID 
 		inputs["_resume_unsettled_cost"] = unsettled
 		inputs["_resume_estimated_cost"] = estimated
 	}
+	var snap *TierSnapshot
+	var snapJSON []byte
+	var tierCode *string
+	priority := QueuePriorityNormal
+	if s.entitlements != nil {
+		resolved, err := s.entitlements.Resolve(ctx, userID)
+		if err != nil {
+			return err
+		}
+		applyAgentTierResolution(resolved, inputs)
+		snap = &resolved
+		priority = resolved.QueuePriority
+		tc := resolved.TierCode
+		tierCode = &tc
+		snapJSON, _ = MarshalTierSnapshot(resolved)
+	}
 	if err := s.billing.FreezeWithFinalize(ctx, userID, estimated, "workflow", publicID, func(tx pgx.Tx) error {
 		var currentStatus string
 		if err := tx.QueryRow(ctx, `SELECT status FROM workflow_projects WHERE id=$1 FOR UPDATE`, projectID).Scan(&currentStatus); err != nil {
@@ -1942,6 +2012,11 @@ func (s *AgentService) retryProject(ctx context.Context, userID int64, publicID 
 		if !unchanged {
 			return errors.New("项目素材或参数已变化，请刷新后再续传")
 		}
+		if snap != nil {
+			if err := s.entitlements.EnforceConcurrencyTx(ctx, tx, userID, *snap); err != nil {
+				return err
+			}
+		}
 		var locked bool
 		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, projectID).Scan(&locked); err != nil {
 			return err
@@ -1949,7 +2024,12 @@ func (s *AgentService) retryProject(ctx context.Context, userID int64, publicID 
 		if !locked {
 			return errors.New("项目正在处理中，请稍后重试")
 		}
-		result, err := tx.Exec(ctx, `UPDATE workflow_projects SET status='pending', inputs=$2, error_message=NULL, finished_at=NULL, updated_at=now() WHERE id=$1 AND status='failed'`, projectID, mustAgentJSON(inputs))
+		var result pgconn.CommandTag
+		if snap != nil {
+			result, err = tx.Exec(ctx, `UPDATE workflow_projects SET status='pending', inputs=$2, tier_code=$3, tier_snapshot=$4, error_message=NULL, finished_at=NULL, updated_at=now() WHERE id=$1 AND status='failed'`, projectID, mustAgentJSON(inputs), tierCode, snapJSON)
+		} else {
+			result, err = tx.Exec(ctx, `UPDATE workflow_projects SET status='pending', inputs=$2, error_message=NULL, finished_at=NULL, updated_at=now() WHERE id=$1 AND status='failed'`, projectID, mustAgentJSON(inputs))
+		}
 		if err != nil {
 			return err
 		}
@@ -1965,7 +2045,7 @@ func (s *AgentService) retryProject(ctx context.Context, userID int64, publicID 
 	}
 	// 保留既有节点记录。工作流会复用 outputs 中已成功的阶段；保留记录还能让
 	// 最终结算包含失败前已经实际发生的媒体成本，并为运营排障留下审计轨迹。
-	if err := queue.EnqueueWorkflowTask(s.queue, queue.WorkflowTaskPayload{ProjectID: projectID, UserID: userID}); err != nil {
+	if err := queue.EnqueueWorkflowTaskWithPriority(s.queue, queue.WorkflowTaskPayload{ProjectID: projectID, UserID: userID}, priority); err != nil {
 		cleanupErr := s.billing.UnfreezeWithFinalize(ctx, userID, estimated, "workflow", publicID, func(tx pgx.Tx) error {
 			_, updateErr := tx.Exec(ctx, `UPDATE workflow_projects SET status='failed', error_message='重试入队失败', finished_at=now(), updated_at=now() WHERE id=$1 AND status='pending'`, projectID)
 			return updateErr

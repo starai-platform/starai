@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { adminApi, adminUploadFile } from "@/lib/api";
+import { PartnerSettingsSection } from "@/components/partner/PartnerSettingsSection";
+import { TierEntitlementConfig } from "@/components/TierEntitlementFields";
 import { UI_TRANSLATION_KEYS, UI_TRANSLATION_ZH_LABELS, type UITranslationOverride } from "@starai/shared-types";
 
 interface UILanguageRow {
@@ -848,6 +850,12 @@ export default function SystemConfigPage() {
         </div>
       </div>
 
+      <TierEntitlementConfig
+        enabled={configs.tier_entitlements_enabled !== false && configs.tier_entitlements_enabled !== "false"}
+        free={configs.tier_entitlements_free}
+        recharge={configs.tier_entitlements_recharge}
+      />
+
       {versionOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setVersionOpen(false)}>
           <div className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -1414,6 +1422,8 @@ export default function SystemConfigPage() {
           <div className="mb-4 text-sm font-semibold text-gray-900">登录与注册</div>
           <div className="grid grid-cols-1 gap-4">{MEMBER_ITEMS.map((item) => renderItem(item))}</div>
         </section>
+
+        <PartnerSettingsSection />
 
         <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm shadow-gray-950/5">
           <div className="mb-4 text-sm font-semibold text-gray-900">内容安全</div>

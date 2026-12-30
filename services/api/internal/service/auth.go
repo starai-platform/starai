@@ -74,10 +74,11 @@ func (s *AuthService) Register(ctx context.Context, email, password, nickname, r
 	if err != nil {
 		return nil, err
 	}
-	referrerID, err := s.ResolveReferrer(ctx, referralCode)
+	signup, err := s.ResolveSignupCode(ctx, referralCode)
 	if err != nil {
 		return nil, err
 	}
+	referrerID := signup.ReferrerID
 
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -102,6 +103,9 @@ func (s *AuthService) Register(ctx context.Context, email, password, nickname, r
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO wallets (user_id) VALUES ($1)`, userID)
 	if err != nil {
+		return nil, err
+	}
+	if err = attachPartnerTx(ctx, tx, userID, signup, "signup"); err != nil {
 		return nil, err
 	}
 	if err = s.grantSignupBonusTx(ctx, tx, userID); err != nil {
@@ -239,7 +243,7 @@ func (s *AuthService) ResolveReferrer(ctx context.Context, referralCode string) 
 	err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE referral_code=$1 AND status='active'`, code).Scan(&id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errors.New("推荐码无效")
+			return nil, ErrInvalidReferralCode
 		}
 		return nil, err
 	}

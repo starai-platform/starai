@@ -40,10 +40,15 @@ func (h *Handler) subscriptionsReady(c *gin.Context) bool {
 	return true
 }
 
-// ListSubscriptionPlans returns the enabled plans and the platform payment currency.
+// ListSubscriptionPlans returns the enabled plans, platform payment currency, and the
+// free/recharge default entitlements used by the public comparison table.
 func (h *Handler) ListSubscriptionPlans(c *gin.Context) {
 	if h.subscriptions == nil {
-		util.OK(c, map[string]interface{}{"items": []interface{}{}, "currency": ""})
+		free, recharge := service.DefaultFreeEntitlements(), service.DefaultRechargeEntitlements()
+		util.OK(c, map[string]interface{}{
+			"items": []interface{}{}, "currency": "",
+			"default_tiers": map[string]service.Entitlements{"free": free, "recharge": recharge},
+		})
 		return
 	}
 	plans, err := h.subscriptions.ListPlans(c.Request.Context(), false)
@@ -52,7 +57,14 @@ func (h *Handler) ListSubscriptionPlans(c *gin.Context) {
 		return
 	}
 	cfg, _ := h.payment.ProviderConfig(c.Request.Context())
-	util.OK(c, map[string]interface{}{"items": plans, "currency": cfg.Currency})
+	free, recharge := service.DefaultFreeEntitlements(), service.DefaultRechargeEntitlements()
+	if h.entitlements != nil {
+		free, recharge = h.entitlements.DefaultTierCatalog(c.Request.Context())
+	}
+	util.OK(c, map[string]interface{}{
+		"items": plans, "currency": cfg.Currency,
+		"default_tiers": map[string]service.Entitlements{"free": free, "recharge": recharge},
+	})
 }
 
 // GetMySubscription returns the user's current plan, queued purchases, grants, purchase
@@ -118,7 +130,8 @@ func (h *Handler) CreateSubscriptionOrder(c *gin.Context) {
 		return
 	}
 	userID := c.GetInt64("user_id")
-	order, err := h.subscriptions.CreatePlanOrder(c.Request.Context(), userID, req.PlanCode, strings.TrimSpace(req.Term), mock, requestSiteBase(c))
+	payCtx := service.WithPaymentLocale(c.Request.Context(), requestContentLocale(c))
+	order, err := h.subscriptions.CreatePlanOrder(payCtx, userID, req.PlanCode, strings.TrimSpace(req.Term), mock, requestSiteBase(c))
 	if err != nil {
 		util.BadRequest(c, err.Error())
 		return
@@ -147,7 +160,8 @@ func (h *Handler) CreateSubscriptionUpgradeOrder(c *gin.Context) {
 		return
 	}
 	userID := c.GetInt64("user_id")
-	order, err := h.subscriptions.CreateUpgradeOrder(c.Request.Context(), userID, req.PlanCode, mock, requestSiteBase(c))
+	payCtx := service.WithPaymentLocale(c.Request.Context(), requestContentLocale(c))
+	order, err := h.subscriptions.CreateUpgradeOrder(payCtx, userID, req.PlanCode, mock, requestSiteBase(c))
 	if err != nil {
 		util.BadRequest(c, err.Error())
 		return

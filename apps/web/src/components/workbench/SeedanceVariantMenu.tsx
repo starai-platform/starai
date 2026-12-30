@@ -10,15 +10,17 @@ export function SeedanceVariantMenu({
   activeCode,
   onSelect,
   onIntent,
+  label = "Seedance",
 }: {
   models: Model[];
   activeCode?: string;
   onSelect: (code: string) => void;
   onIntent?: (code: string) => void;
+  label?: string;
 }) {
   const { t, td } = useI18n();
   return (
-    <div role="menu" aria-label="Seedance" className="overflow-hidden rounded-2xl border border-gray-100 bg-white p-1.5 shadow-xl dark:border-white/10 dark:bg-gray-900">
+    <div role="menu" aria-label={label} className="overflow-hidden rounded-2xl border border-gray-100 bg-white p-1.5 shadow-xl dark:border-white/10 dark:bg-gray-900">
       <div className="px-2.5 py-1.5 text-[11px] font-medium text-gray-400">{t("nav.video")}</div>
       {models.map((model) => {
         const selected = model.code === activeCode;

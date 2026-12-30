@@ -154,6 +154,39 @@ func TestCreateStripeCheckout(t *testing.T) {
 	}
 }
 
+func TestCreateStripeCheckoutPassesLocale(t *testing.T) {
+	var seenLocales []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		values, _ := url.ParseQuery(string(body))
+		seenLocales = append(seenLocales, values.Get("locale"))
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "cs_test_loc", "url": "https://checkout.stripe.test/session"})
+	}))
+	defer server.Close()
+	svc := &PaymentService{httpClient: server.Client(), stripeAPIBase: server.URL}
+	cfg := PaymentProviderConfig{Currency: "USD", ProductName: "Credits", StripeSecretKey: "sk_test_example", SuccessURL: "https://example.com/success", CancelURL: "https://example.com/cancel"}
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{in: "en-US", want: "en"},
+		{in: "zh-CN", want: "zh"},
+		{in: "zh-TW", want: "zh-TW"},
+		{in: "ja-JP", want: "ja"},
+		{in: "xx-YY", want: ""},
+	} {
+		ctx := WithPaymentLocale(context.Background(), tc.in)
+		if _, _, err := svc.createStripeCheckout(ctx, cfg, "ord_loc", 10, time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("locale %q err = %v", tc.in, err)
+		}
+		got := seenLocales[len(seenLocales)-1]
+		if got != tc.want {
+			t.Fatalf("locale %q -> stripe locale = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestCreatePayPalOrder(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

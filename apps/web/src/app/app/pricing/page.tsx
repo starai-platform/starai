@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { api } from "@/lib/api";
+import { apiForLocaleCached } from "@/lib/api";
 import type { Model } from "@starai/shared-types";
 import { ReferralShareButton } from "@/components/ReferralShareButton";
 import { formatTokenAmount, upstreamCostToCompute } from "@/lib/clientIssueFixes";
@@ -19,9 +19,14 @@ function fmt(v: number): string {
   return v >= 1000 ? v.toFixed(2) : v >= 0.01 ? v.toFixed(4) : v.toFixed(6);
 }
 
-function priceText(m: Model, t: (key: string, vars?: Record<string, string | number>) => string): string {
+function priceText(
+  m: Model,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  ts: (source: string) => string,
+): string {
   const r = m.price_rule as unknown as Record<string, unknown> | undefined;
   if (!r) return "-";
+  const computeUnit = t("common.compute");
   switch (r.billing_type) {
     case "per_token": {
       const currency = typeof r.currency === "string" ? r.currency : "";
@@ -29,9 +34,9 @@ function priceText(m: Model, t: (key: string, vars?: Record<string, string | num
       const input = perM(r, "input_price");
       const output = perM(r, "output_price");
       const cacheRead = perM(r, "cache_read_price");
-      if (input !== null) parts.push(t("pricing.inputPrice", { value: formatTokenAmount(currency, fmt(input)) }));
-      if (output !== null) parts.push(t("pricing.outputPrice", { value: formatTokenAmount(currency, fmt(output)) }));
-      if (cacheRead !== null) parts.push(t("pricing.cacheReadPrice", { value: formatTokenAmount(currency, fmt(cacheRead)) }));
+      if (input !== null) parts.push(t("pricing.inputPrice", { value: formatTokenAmount(currency, fmt(input), computeUnit) }));
+      if (output !== null) parts.push(t("pricing.outputPrice", { value: formatTokenAmount(currency, fmt(output), computeUnit) }));
+      if (cacheRead !== null) parts.push(t("pricing.cacheReadPrice", { value: formatTokenAmount(currency, fmt(cacheRead), computeUnit) }));
       return parts.length ? `${parts.join(" / ")} / 1M Tokens` : "-";
     }
     case "per_image":
@@ -49,7 +54,7 @@ function priceText(m: Model, t: (key: string, vars?: Record<string, string | num
           const withVideo = upstreamCostToCompute(Number(row.with_video ?? 0), r);
           return `${withoutVideo ?? 0}/${withVideo ?? 0}`;
         };
-        return `480/720p ${pair("720p")} · 1080p ${pair("1080p")} · 4K ${pair("4k")} 算力 / 1M Tokens（无/有视频输入）`;
+        return `480/720p ${pair("720p")} · 1080p ${pair("1080p")} · 4K ${pair("4k")} ${computeUnit} / 1M Tokens (${ts("无/有视频输入")})`;
       }
       return t("pricing.dynamicEstimate");
     }
@@ -59,13 +64,17 @@ function priceText(m: Model, t: (key: string, vars?: Record<string, string | num
 }
 
 export default function PricingPage() {
-  const { t, td } = useI18n();
+  const { t, td, ts, locale } = useI18n();
   const [models, setModels] = useState<Model[]>([]);
   const [category, setCategory] = useState("all");
 
   useEffect(() => {
-    api<Model[]>("/api/models").then(setModels).catch(() => setModels([]));
-  }, []);
+    let active = true;
+    apiForLocaleCached<Model[]>("/api/models", locale)
+      .then((items) => { if (active) setModels(Array.isArray(items) ? items : []); })
+      .catch(() => { /* 保留已展示的价格，避免语言切换请求失败时清空列表 */ });
+    return () => { active = false; };
+  }, [locale]);
 
   const categories = useMemo(() => ["all", ...Array.from(new Set(models.map((m) => m.category).filter(Boolean)))], [models]);
   const filtered = category === "all" ? models : models.filter((m) => m.category === category);
@@ -116,12 +125,12 @@ export default function PricingPage() {
             {filtered.map((m) => (
               <tr key={m.code} className="dark:text-gray-200">
                 <td className="px-5 py-4">
-                  <div className="font-medium text-gray-950 dark:text-gray-100">{m.display_name}</div>
+                  <div className="font-medium text-gray-950 dark:text-gray-100">{td(`model.${m.code}.name`, m.display_name)}</div>
                   <div className="mt-0.5 font-mono text-xs text-gray-400">{m.code}</div>
                 </td>
                 <td className="px-5 py-4 text-gray-500 dark:text-gray-400">{categoryLabel(m.category)}</td>
                 <td className="px-5 py-4 text-gray-500 dark:text-gray-400">{billingLabel(m.price_rule?.billing_type)}</td>
-                <td className="px-5 py-4 text-gray-700 dark:text-gray-300">{priceText(m, t)}</td>
+                <td className="px-5 py-4 text-gray-700 dark:text-gray-300">{priceText(m, t, ts)}</td>
                 <td className="w-28 whitespace-nowrap px-5 py-4">
                   <span className={`inline-block min-w-[4.5rem] whitespace-nowrap rounded-full px-2 py-1 text-center text-xs ${m.is_enabled ? "bg-green-50 text-green-600 dark:bg-green-500/10 dark:text-green-300" : "bg-gray-100 text-gray-500 dark:bg-white/10 dark:text-gray-400"}`}>
                     {m.is_enabled ? t("pricing.enabled") : t("pricing.disabled")}

@@ -9,6 +9,33 @@ const STATUSES = ["pending", "running", "succeeded", "failed", "cancelled"];
 const PAGE_SIZE = 20;
 const timeFmt = (value?: string) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—";
 
+const TIER_NAME: Record<string, string> = {
+  free: "免费",
+  recharge: "充值用户",
+  basic: "Basic",
+  standard: "Standard",
+  pro: "Pro",
+};
+
+const TIER_SOURCE: Record<string, string> = {
+  free: "没有生效套餐，也没有成功充值订单",
+  recharge: "有成功的充值订单，且当前没有更高的生效套餐",
+  subscription: "当前有生效中的套餐",
+  admin_override: "管理员手动指定，且尚未到期",
+  disabled: "档位权益开关已关闭",
+};
+
+function tierSnapshotLabel(snapshot: { plan_name?: string; tier_code?: string }) {
+  if (snapshot.plan_name) return snapshot.plan_name;
+  const code = snapshot.tier_code || "";
+  return TIER_NAME[code] || code || "—";
+}
+
+function tierSourceLabel(source?: string) {
+  if (!source) return "—";
+  return TIER_SOURCE[source] || source;
+}
+
 function collectURLs(v: unknown): string[] {
   if (v == null) return [];
   if (typeof v === "string") {
@@ -300,6 +327,19 @@ export default function TasksPage() {
               <button onClick={() => setViewTask(null)} className="text-sm text-gray-400 hover:text-gray-600 shrink-0">
                 关闭
               </button>
+            </div>
+            <div className="mb-4 rounded-xl bg-gray-50 px-3 py-3 text-sm text-gray-600" data-testid="task-tier-snapshot">
+              {viewTask.tier_snapshot ? (
+                <div className="space-y-1">
+                  <div className="font-medium text-gray-900">提交时档位：{tierSnapshotLabel(viewTask.tier_snapshot)}</div>
+                  <div>来源：{tierSourceLabel(viewTask.tier_snapshot.tier_source)}</div>
+                  <div>最高分辨率：{viewTask.tier_snapshot.max_resolution || "—"}</div>
+                  <div>{viewTask.tier_snapshot.watermark_required ? "作品需要水印" : "无水印下载"} · {viewTask.tier_snapshot.commercial_use ? "可商用" : "仅限个人非商业用途"}</div>
+                  <div>同时任务数：{viewTask.tier_snapshot.max_concurrent_jobs ?? "—"} · {viewTask.tier_snapshot.queue_priority === "high" ? "优先处理" : "普通排队"}</div>
+                </div>
+              ) : (
+                <div>这条任务提交时没有档位快照。</div>
+              )}
             </div>
             <TaskOutputPreview task={viewTask} />
           </div>

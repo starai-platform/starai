@@ -29,7 +29,8 @@ import { api, apiCached, apiForLocaleCached, API_URL, hasUserSession, legacyAuth
 import { IMAGE_FILE_ACCEPT, REFERENCE_UPLOAD_CARD_CLASS, acceptTypeLabel, activeTaskStorageKey, mediaSubmitClearsInput, notificationWorkPath, openedHistoryPrompt, shouldConfirmNewTask, terminalTaskProgress, withSecondsSettlementNote } from "@/lib/retestDecisions";
 import { chatAttachmentAccept, clampGenerationCount, imageCountLimit, isImageAttachment, modelAcceptsImages, webSearchLabel } from "@/lib/clientIssueFixes";
 import type { Model } from "@starai/shared-types";
-import { groupSeedanceModels, isSeedanceFamilyModel } from "./seedanceFamily";
+import type { MyEntitlementsResponse } from "@/components/subscription/types";
+import { groupSeedanceModels, videoFamilyId } from "./seedanceFamily";
 import { SeedanceVariantMenu } from "./SeedanceVariantMenu";
 import {
   buildAudioTaskParams,
@@ -831,6 +832,16 @@ function InputToolbarMeta({
   );
 }
 
+function resolutionRank(value: string) {
+  const order = ["480p", "720p", "1080p"];
+  const index = order.indexOf(value.toLowerCase());
+  return index < 0 ? 0 : index;
+}
+
+function minTierForResolution(value: string) {
+  return value.toLowerCase() === "1080p" ? "Standard" : "更高档位";
+}
+
 export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpenNav, onRecharge }: Props) {
   const { t, td, ts, locale } = useI18n();
   const router = useRouter();
@@ -849,11 +860,29 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   const [taskStatus, setTaskStatus] = useState("");
   const [taskError, setTaskError] = useState("");
   const [composerError, setComposerError] = useState("");
+  const [tierUpgrade, setTierUpgrade] = useState(false);
+  const [tierEntitlement, setTierEntitlement] = useState<MyEntitlementsResponse | null>(null);
   const [taskOutput, setTaskOutput] = useState<string | null>(null);
   const [taskImages, setTaskImages] = useState<string[]>([]);
   const [taskVideos, setTaskVideos] = useState<VideoResult[]>([]);
   const [taskProgress, setTaskProgress] = useState(0);
   const [mediaNotice, setMediaNotice] = useState("");
+  useEffect(() => {
+    if (!hasUserSession()) return;
+    api<MyEntitlementsResponse>("/api/me/entitlements").then(setTierEntitlement).catch(() => setTierEntitlement(null));
+  }, []);
+
+  const resolutionLock = (key: string, value: unknown) => {
+    if (key !== "resolution" || !tierEntitlement || tierEntitlement.tier_source === "disabled") return null;
+    const requested = String(value || "");
+    const max = tierEntitlement.entitlements?.max_resolution || "720p";
+    if (resolutionRank(requested) <= resolutionRank(max)) return null;
+    return td("tier.lock.resolution", "{tier} 及以上可用", { tier: minTierForResolution(requested) });
+  };
+  const tierUsage = tierEntitlement?.usage;
+  const tierAtLimit = !!tierUsage && tierEntitlement?.tier_source !== "disabled" && tierUsage.active_jobs >= tierUsage.max_concurrent_jobs;
+  const showWatermarkHint = !!tierEntitlement?.entitlements?.watermark && tierEntitlement.tier_source !== "disabled";
+
   const [params, setParams] = useState<Record<string, unknown>>(() => ({
     ...(model.category === "video" || model.category === "audio"
       ? { ...schemaDefaultsFromFields(model.input_schema), ...(model.default_params || {}) }
@@ -1489,7 +1518,8 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
   };
 
   useEffect(() => {
-    if (!isSeedanceFamilyModel(model)) {
+    const family = videoFamilyId(model);
+    if (!family) {
       setSeedanceFamily([]);
       return;
     }
@@ -1497,7 +1527,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     apiForLocaleCached<Model[]>("/api/models?category=video", locale)
       .then((items) => {
         if (!active) return;
-        const grouped = groupSeedanceModels(Array.isArray(items) ? items : []).find((entry) => entry.kind === "seedance");
+        const grouped = groupSeedanceModels(Array.isArray(items) ? items : []).find((entry) => entry.kind === "seedance" && entry.family === family);
         setSeedanceFamily(grouped?.kind === "seedance" ? grouped.models : []);
       })
       .catch(() => {
@@ -2007,7 +2037,8 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
 
   const handleMediaTask = async () => {
     const invalidMentions = videoMentionsEnabled ? invalidVideoReferences(prompt, promptReferences) : [];
-    const reject = (message: string) => {
+    const reject = (message: string, upgrade = false) => {
+      setTierUpgrade(upgrade);
       setComposerError(message);
     };
     if (invalidMentions.length) {
@@ -2016,6 +2047,17 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     }
     if (isVideo && videoConfig.prompt_required !== false && !prompt.trim()) {
       reject(t("workspace.enterPrompt"));
+      return;
+    }
+    if (isVideo) {
+      const lock = resolutionLock("resolution", params.resolution);
+      if (lock) {
+        reject(td("tier.error.resolution", "当前档位不支持该分辨率，请升级套餐"), true);
+        return;
+      }
+    }
+    if ((isVideo || isImage) && tierAtLimit) {
+      reject(td("tier.error.concurrency", "当前档位已达同时进行任务数上限，请等待完成或升级"), true);
       return;
     }
     if (isAudio && audioConfig.prompt_required !== false && !prompt.trim()) {
@@ -2094,6 +2136,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
         return;
       }
     }
+    setTierUpgrade(false);
     setComposerError("");
     const requestVersion = ++mediaRequestRef.current;
     mediaPollRef.current?.();
@@ -2191,6 +2234,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
     } catch (err) {
       if (requestVersion !== mediaRequestRef.current) return;
       const message = err instanceof Error ? err.message : t("workspace.submitFailed");
+      if (/分辨率|同时进行|型号|升级/.test(message)) setTierUpgrade(true);
       setTaskStatus("failed");
       setTaskError(message);
     }
@@ -2293,7 +2337,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
               </button>
               {seedanceMenuOpen && (
                 <div className="absolute left-0 top-full z-[70] mt-2 w-[280px] max-w-[calc(100vw-2rem)]">
-                  <SeedanceVariantMenu models={seedanceFamily} activeCode={model.code} onSelect={openSeedanceModel} />
+                  <SeedanceVariantMenu models={seedanceFamily} activeCode={model.code} onSelect={openSeedanceModel} label={videoFamilyId(model) === "s2" ? "S2" : "Seedance"} />
                 </div>
               )}
             </div>
@@ -2703,7 +2747,12 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   </div>
                 </div>
                 {isFailedStatus(taskStatus) && taskError ? (
-                  <p className="mt-3 break-words text-sm leading-6 text-red-500 dark:text-red-300">{taskError}</p>
+                  <p className="mt-3 break-words text-sm leading-6 text-red-500 dark:text-red-300">
+                    {taskError}
+                    {tierUpgrade ? (
+                      <Link href="/app/plans" className="ml-2 font-medium underline underline-offset-2">{td("tier.upgrade", "去升级")}</Link>
+                    ) : null}
+                  </p>
                 ) : null}
                 {!isSucceededStatus(taskStatus) && !isFailedStatus(taskStatus) && (
                   <div className="mt-4 h-2 overflow-hidden rounded-full bg-gray-100">
@@ -2740,7 +2789,12 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
       <div className="max-h-[46vh] shrink-0 overflow-y-auto px-3 sm:px-5 pt-2 max-lg:pt-2 pb-4 sm:pb-6 max-lg:pb-4">
         <div className="w-full max-w-[980px] mx-auto">
           {composerError ? (
-            <p role="alert" className="mb-2 px-1 text-sm leading-6 text-red-500 dark:text-red-300">{composerError}</p>
+            <p role="alert" className="mb-2 px-1 text-sm leading-6 text-red-500 dark:text-red-300">
+              {composerError}
+              {tierUpgrade ? (
+                <Link href="/app/plans" className="ml-2 font-medium underline underline-offset-2">{td("tier.upgrade", "去升级")}</Link>
+              ) : null}
+            </p>
           ) : null}
           <div className="flex items-center justify-between text-xs text-gray-400 mb-2 px-1">
             <div className="flex items-center gap-1.5">
@@ -3240,6 +3294,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                       values={params}
                       onChange={setParams}
                       videoConfig={videoConfig}
+                      lockedOption={resolutionLock}
                     />
                     <GenerationLanguageMenu languages={generationLanguages} value={languageCode} onChange={setLanguageCode} />
                   </>
@@ -3269,7 +3324,17 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   </span>
                 )}
               </div>
-              <div className={isMultiCollab ? "flex items-center justify-between gap-2 w-full sm:w-auto shrink-0" : "shrink-0"}>
+              <div className={isMultiCollab ? "flex items-center justify-between gap-2 w-full sm:w-auto shrink-0" : "flex items-center gap-2 shrink-0"}>
+                {tierUsage && (isVideo || isImage) && (
+                  <span data-testid="tier-concurrency" className={`whitespace-nowrap text-xs ${tierAtLimit ? "text-red-500" : "text-gray-400"}`}>
+                    {td("tier.usage", "进行中 {active}/{max}", { active: tierUsage.active_jobs, max: tierUsage.max_concurrent_jobs })}
+                  </span>
+                )}
+                {showWatermarkHint && isVideo && (
+                  <span data-testid="tier-watermark-hint" className="whitespace-nowrap text-xs text-amber-500">
+                    {td("tier.plan.withWatermark", "作品含水印")}
+                  </span>
+                )}
                 {estimatedCost !== null && isMultiCollab && (
                   <span className="text-xs text-primary whitespace-nowrap">
                     {t("workspace.estimateAmount", { value: estimatedCost.toFixed(4) })}
@@ -3289,6 +3354,7 @@ export function ModelWorkspace({ model, initialPrompt, onOpenModelPicker, onOpen
                   submit();
                 }}
                 disabled={
+                  ((isVideo || isImage) && tierAtLimit) ||
                   (streaming && !isChat) ||
                   (!streaming && (isVideo
                     ? videoConfig.prompt_required !== false && !prompt.trim()

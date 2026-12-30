@@ -363,17 +363,21 @@ function Info({ label, value }: { label: string; value: string }) {
 }
 
 function TransactionList({ items, cash }: { items: WalletTransaction[]; cash?: boolean }) {
-  const { ts, td } = useI18n();
+  const { ts, td, locale } = useI18n();
+  const isZh = locale.toLowerCase().startsWith("zh");
   return (
     <div className="soft-card divide-y">
       {items.length === 0 ? (
         <div className="p-6 text-center text-sm text-gray-400">{ts("暂无记录")}</div>
       ) : (
-        items.map((tx) => (
+        items.map((tx) => {
+          const localizedType = TX_LABELS[tx.type] ? td(`wallet.tx.${tx.type}`, ts(TX_LABELS[tx.type])) : "";
+          const label = tx.display_name || (!isZh && localizedType ? localizedType : tx.remark || localizedType || tx.type);
+          return (
           <div key={tx.id} className="flex items-center justify-between gap-3 px-5 py-4">
             <div className="min-w-0 flex-1">
-              <div className="break-words text-sm font-medium">{tx.display_name || tx.remark || td(`wallet.tx.${tx.type}`, ts(TX_LABELS[tx.type] || tx.type))}</div>
-              <div className="mt-0.5 text-xs text-gray-400">{new Date(tx.created_at).toLocaleString("zh-CN", { hour12: false })}</div>
+              <div className="break-words text-sm font-medium">{label}</div>
+              <div className="mt-0.5 text-xs text-gray-400">{new Date(tx.created_at).toLocaleString(locale, { hour12: false })}</div>
             </div>
             <div className={`text-sm font-semibold ${tx.direction === "in" ? "text-primary" : "text-gray-700"}`}>
               {tx.direction === "in" ? "+" : "-"}
@@ -381,20 +385,22 @@ function TransactionList({ items, cash }: { items: WalletTransaction[]; cash?: b
               {tx.amount.toFixed(cash ? 2 : 4)}
             </div>
           </div>
-        ))
+          );
+        })
       )}
     </div>
   );
 }
 
 function ListPager({ page, total, pageSize, onPage }: { page: number; total: number; pageSize: number; onPage: (page: number) => void }) {
+  const { ts } = useI18n();
   const pages = Math.max(1, Math.ceil(total / pageSize));
   if (pages <= 1) return null;
   return (
     <div className="mt-3 flex items-center justify-end gap-2 text-sm">
-      <button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)} className="rounded-lg border px-3 py-1 disabled:opacity-40">上一页</button>
+      <button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)} className="rounded-lg border px-3 py-1 disabled:opacity-40">{ts("上一页")}</button>
       <span className="text-gray-500">{page} / {pages}</span>
-      <button type="button" disabled={page >= pages} onClick={() => onPage(page + 1)} className="rounded-lg border px-3 py-1 disabled:opacity-40">下一页</button>
+      <button type="button" disabled={page >= pages} onClick={() => onPage(page + 1)} className="rounded-lg border px-3 py-1 disabled:opacity-40">{ts("下一页")}</button>
     </div>
   );
 }
@@ -410,7 +416,7 @@ function WithdrawalList({ items, locale }: { items: WithdrawalRequest[]; locale:
           <div key={w.id} className="flex items-center justify-between gap-3 px-5 py-4">
             <div>
               <div className="text-sm font-medium">{ts(METHOD_LABELS[w.method] || w.method)} · ¥{w.amount.toFixed(2)}</div>
-              <div className="mt-0.5 text-xs text-gray-400">{new Date(w.created_at).toLocaleString("zh-CN", { hour12: false })}</div>
+              <div className="mt-0.5 text-xs text-gray-400">{new Date(w.created_at).toLocaleString(locale, { hour12: false })}</div>
               {w.admin_note && <div className="mt-1 text-xs text-gray-500">{w.admin_note}</div>}
             </div>
             <span className="whitespace-nowrap rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-600">{withdrawalStatusLabel(w.status, locale)}</span>

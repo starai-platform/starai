@@ -185,7 +185,8 @@ function renderFieldControl(
   t: Translate,
   ts: TranslateSource,
   videoConfig?: VideoRuntimeConfig,
-  countUnit?: string
+  countUnit?: string,
+  lockedOption?: (key: string, value: unknown) => string | null
 ) {
   const explicitWidget = prop["x-widget"] || prop.widget;
   const durationScale = key === "duration" ? videoDurationScale(prop) : null;
@@ -280,16 +281,27 @@ function renderFieldControl(
         <div className="space-y-2">
           {options.map((opt) => {
             const selected = String(selectedValue ?? "") === String(opt);
+            const lockReason = lockedOption?.(key, opt) || "";
+            const label = collapsed && String(opt) === collapsed.displayMode ? t("video.referenceGeneration") : optionLabel(t, ts, key, prop, opt);
             return (
               <MediaMenuOption
                 key={String(opt)}
                 selected={selected}
+                disabled={!!lockReason}
+                title={lockReason || undefined}
                 onClick={() => {
+                  if (lockReason) {
+                    window.location.assign("/app/plans");
+                    return;
+                  }
                   onChange(key, opt);
                   closeMenu();
                 }}
               >
-                {collapsed && String(opt) === collapsed.displayMode ? t("video.referenceGeneration") : optionLabel(t, ts, key, prop, opt)}
+                <span className="flex items-center justify-between gap-2">
+                  <span>{label}</span>
+                  {lockReason ? <span className="shrink-0 text-[11px] font-medium text-amber-600">{lockReason}</span> : null}
+                </span>
               </MediaMenuOption>
             );
           })}
@@ -305,12 +317,14 @@ function VideoSettingsMenu({
   onChange,
   t,
   ts,
+  lockedOption,
 }: {
   entries: Array<[string, SchemaFieldMeta]>;
   values: Record<string, unknown>;
   onChange: (key: string, val: unknown) => void;
   t: Translate;
   ts: TranslateSource;
+  lockedOption?: (key: string, value: unknown) => string | null;
 }) {
   return (
     <MediaOptionMenu
@@ -359,9 +373,14 @@ function VideoSettingsMenu({
                   }}
                   className="min-w-0 max-w-[170px] rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-right text-xs text-gray-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15 dark:border-white/10 dark:bg-gray-900 dark:text-gray-200 dark:[color-scheme:dark]"
                 >
-                  {options.map((option) => (
-                    <option key={String(option)} value={String(option)}>{optionLabel(t, ts, key, prop, option)}</option>
-                  ))}
+                  {options.map((option) => {
+                    const lockReason = lockedOption?.(key, option) || "";
+                    return (
+                      <option key={String(option)} value={String(option)} disabled={!!lockReason}>
+                        {optionLabel(t, ts, key, prop, option)}{lockReason ? `（${lockReason}）` : ""}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
             );
@@ -378,12 +397,14 @@ export function VideoOptionToolbar({
   onChange,
   videoConfig,
   countUnit,
+  lockedOption,
 }: {
   schema: unknown;
   values: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
   videoConfig?: VideoRuntimeConfig;
   countUnit?: string;
+  lockedOption?: (key: string, value: unknown) => string | null;
 }) {
   const { t, ts } = useI18n();
   const set = (key: string, val: unknown) => onChange({ ...values, [key]: val });
@@ -393,8 +414,8 @@ export function VideoOptionToolbar({
   return (
     <>
       {entries.map(([key, prop]) => prop["x-group"] === "settings"
-        ? key === settingsEntries[0]?.[0] && <VideoSettingsMenu key={key} entries={settingsEntries} values={values} onChange={set} t={t} ts={ts} />
-        : <span key={key}>{renderFieldControl(key, prop, values[key], set, t, ts, videoConfig, countUnit)}</span>)}
+        ? key === settingsEntries[0]?.[0] && <VideoSettingsMenu key={key} entries={settingsEntries} values={values} onChange={set} t={t} ts={ts} lockedOption={lockedOption} />
+        : <span key={key}>{renderFieldControl(key, prop, values[key], set, t, ts, videoConfig, countUnit, lockedOption)}</span>)}
     </>
   );
 }

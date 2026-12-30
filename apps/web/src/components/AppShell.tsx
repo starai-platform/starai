@@ -17,7 +17,7 @@ import { WorkbenchTopActions } from "./WorkbenchTopActions";
 import { AgentIcon } from "./workbench/AgentIcon";
 import { galleryLanguageLabel, referenceTaxonomyLabel, type GalleryLanguage } from "./workbench/galleryReference";
 import { creativeAgentVisible } from "@/lib/retestDecisions";
-import { groupSeedanceModels } from "./workbench/seedanceFamily";
+import { groupSeedanceModels, type VideoFamilyId } from "./workbench/seedanceFamily";
 import { SeedanceVariantMenu } from "./workbench/SeedanceVariantMenu";
 
 function WorkspaceLoading() {
@@ -178,7 +178,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   const [modelRetry, setModelRetry] = useState(0);
   const [modelPrompt, setModelPrompt] = useState("");
   const [promptNonce, setPromptNonce] = useState(0);
-  const [seedanceMenuOpen, setSeedanceMenuOpen] = useState(false);
+  const [openVideoFamily, setOpenVideoFamily] = useState<VideoFamilyId | null>(null);
 
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
@@ -230,6 +230,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
         "/app": t("nav.workspace"),
         "/app/works": t("nav.works"),
         "/app/wallet": t("nav.wallet"),
+        "/app/partner": t("nav.partner"),
         "/app/gallery": t("nav.gallery"),
         "/app/settings": t("nav.settings"),
         "/app/pricing": t("nav.pricing"),
@@ -239,6 +240,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
         "/app": t("nav.short.workspace"),
         "/app/works": t("nav.short.works"),
         "/app/wallet": t("nav.short.wallet"),
+        "/app/partner": t("nav.partner"),
         "/app/gallery": t("nav.short.gallery"),
         "/app/settings": t("nav.short.settings"),
         "/app/pricing": t("nav.short.pricing"),
@@ -430,14 +432,14 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
   }, [galleryMode, isWorkbench, section]);
 
   useEffect(() => {
-    if (!seedanceMenuOpen) return;
+    if (!openVideoFamily) return;
     const onDocClick = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
-      if (!target?.closest("[data-seedance-family]")) setSeedanceMenuOpen(false);
+      if (!target?.closest("[data-video-family]")) setOpenVideoFamily(null);
     };
     document.addEventListener("pointerdown", onDocClick, true);
     return () => document.removeEventListener("pointerdown", onDocClick, true);
-  }, [seedanceMenuOpen]);
+  }, [openVideoFamily]);
 
   const warmModel = (code: string) => {
     void apiForLocaleCached<Model>(`/api/models/${encodeURIComponent(code)}`, locale).catch(() => {});
@@ -453,7 +455,7 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
     setModelPrompt("");
     setActiveModelCode(code);
     setSection("models");
-    setSeedanceMenuOpen(false);
+    setOpenVideoFamily(null);
     router.push(`/app/models/${encodeURIComponent(code)}`);
     closeDrawer();
   };
@@ -678,14 +680,15 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                 const modelName = td(`model.${current.code}.name`, current.display_name);
                 const modelDesc = td(`model.${current.code}.description`, current.description || "");
                 const tagLabel = td(`modelCategory.${current.category}`, t(tag.labelKey), { category: current.category });
+                const familyOpen = openVideoFamily === entry.family;
                 return (
-                  <div key="seedance-family" data-seedance-family className="space-y-1">
+                  <div key={`${entry.family}-family`} data-video-family={entry.family} className="space-y-1">
                     <button
                       type="button"
                       data-active={selected ? "true" : "false"}
                       aria-haspopup="menu"
-                      aria-expanded={seedanceMenuOpen}
-                      onClick={() => setSeedanceMenuOpen((open) => !open)}
+                      aria-expanded={familyOpen}
+                      onClick={() => setOpenVideoFamily((open) => open === entry.family ? null : entry.family)}
                       className={clsx(
                         "tech-list-card w-full text-left p-3 rounded-2xl transition duration-200 group",
                         selected
@@ -705,15 +708,15 @@ export function AppShell({ children, selectedModelCode, selectedAgentCode, initi
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-1">
                             <span className="tech-title font-semibold text-sm text-gray-900 truncate dark:text-gray-100">{modelName}</span>
-                            <ChevronDown size={14} className={clsx("shrink-0 text-gray-400 transition", seedanceMenuOpen && "rotate-180")} />
+                            <ChevronDown size={14} className={clsx("shrink-0 text-gray-400 transition", familyOpen && "rotate-180")} />
                           </div>
                           <p className="text-[11px] text-gray-400 mt-1 line-clamp-2 leading-relaxed">{modelDesc}</p>
                           <span className={clsx("mt-1 inline-block text-[10px] px-1.5 py-0.5 rounded-full", tag.className)}>{tagLabel}</span>
                         </div>
                       </div>
                     </button>
-                    {seedanceMenuOpen && (
-                      <SeedanceVariantMenu models={entry.models} activeCode={activeModelCode} onSelect={openModel} onIntent={warmModel} />
+                    {familyOpen && (
+                      <SeedanceVariantMenu models={entry.models} activeCode={activeModelCode} onSelect={openModel} onIntent={warmModel} label={entry.family === "s2" ? "S2" : "Seedance"} />
                     )}
                   </div>
                 );

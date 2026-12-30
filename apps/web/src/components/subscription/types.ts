@@ -1,5 +1,32 @@
 export type PlanTerm = "month" | "year";
 
+export type TierEntitlements = {
+  max_resolution: "480p" | "720p" | "1080p" | string;
+  watermark?: boolean;
+  watermark_required?: boolean;
+  commercial_use: boolean;
+  max_concurrent_jobs: number;
+  queue_priority: "normal" | "high" | string;
+  allowed_model_codes: string[];
+};
+
+export type MyEntitlementsResponse = {
+  tier_code: string;
+  tier_source: "subscription" | "recharge" | "free" | "admin_override" | "disabled" | string;
+  plan_code?: string;
+  plan_name?: string;
+  entitlements: TierEntitlements;
+  usage: {
+    active_jobs: number;
+    max_concurrent_jobs: number;
+  };
+  override: {
+    tier_code: string;
+    expires_at: string;
+    reason?: string;
+  } | null;
+};
+
 export type SubscriptionPlan = {
   code: string;
   name: string;
@@ -11,6 +38,7 @@ export type SubscriptionPlan = {
   annual_saving_percent: number;
   is_enabled: boolean;
   sort_order: number;
+  entitlements?: TierEntitlements;
 };
 
 export type PurchaseStatus = "active" | "queued" | "ended";
@@ -124,6 +152,20 @@ export type PlanOrder = {
 
 export function termPrice(plan: SubscriptionPlan, term: PlanTerm): number | null {
   return term === "year" ? plan.annual_price : plan.monthly_price;
+}
+
+/** Empty allowlist means every model is available (same rule as runtime ModelAllowed). */
+export function modelAccessText(
+  codes: string[] | undefined | null,
+  labels: { all: string; limited: (list: string) => string }
+): string {
+  const list = (codes || []).map((code) => code.trim()).filter(Boolean);
+  if (list.length === 0) return labels.all;
+  return labels.limited(list.join(", "));
+}
+
+export function entitlementHasWatermark(ent: Pick<TierEntitlements, "watermark" | "watermark_required"> | undefined | null): boolean {
+  return !!(ent?.watermark_required || ent?.watermark);
 }
 
 export function formatPlanAmount(amount: number, currency: string, locale: string) {

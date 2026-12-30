@@ -77,6 +77,9 @@ test("formatTokenAmount_usesDisplayUnitOnly", () => {
   assert.equal(formatTokenAmount("POINT", "2.5000"), "2.5000 算力");
   assert.equal(formatTokenAmount("$", "2.5000"), "$2.5000");
   assert.equal(formatTokenAmount("", "2.5000"), "2.5000 算力");
+  assert.equal(formatTokenAmount("算力", "2.5000", "Credits"), "2.5000 Credits");
+  assert.equal(formatTokenAmount("POINT", "2.5000", "Credits"), "2.5000 Credits");
+  assert.equal(formatTokenAmount("$", "2.5000", "Credits"), "$2.5000");
 });
 
 test("upstreamCostToCompute_appliesPointsAndMultiplier", () => {

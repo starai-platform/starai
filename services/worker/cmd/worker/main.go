@@ -177,9 +177,11 @@ func main() {
 	}
 	log.Printf("StarAI Worker config: concurrency=%d default poll timeout=%s", concurrency, defaultPollTimeout)
 
+	queueWeights := loadWorkerQueueWeights(ctx, pool)
+	log.Printf("StarAI Worker queues: %v", queueWeights)
 	srv := asynq.NewServer(redisOpt, asynq.Config{
 		Concurrency: concurrency,
-		Queues:      map[string]int{"image": 3, "workflow": 2, "default": 1},
+		Queues:      queueWeights,
 	})
 
 	mux := asynq.NewServeMux()
@@ -649,6 +651,14 @@ routeLoop:
 	}
 	publicID := fmt.Sprintf("work_%d", time.Now().UnixNano())
 	expires := configuredWorkExpiration(ctx, pool, retentionDays)
+	if tierSnap, snapErr := loadTaskTierSnapshot(ctx, pool, p.TaskNo); snapErr == nil && tierSnap != nil {
+		metaMap := map[string]interface{}{}
+		_ = json.Unmarshal(meta, &metaMap)
+		applyTierWorkMetadata(metaMap, tierSnap, workType == "video" && tierSnap.WatermarkRequired, "")
+		if encoded, err := json.Marshal(metaMap); err == nil {
+			meta = encoded
+		}
+	}
 	pool.Exec(ctx, `
 		INSERT INTO works (public_id, user_id, task_id, model_id, type, prompt, thumbnail_url, metadata, expires_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,

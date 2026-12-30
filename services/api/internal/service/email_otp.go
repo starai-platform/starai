@@ -153,10 +153,11 @@ func (s *EmailOTPService) VerifyAndLogin(ctx context.Context, email, code, refer
 	if err != nil {
 		return nil, err
 	}
-	referrerID, err = s.auth.ResolveReferrer(ctx, referralCode)
+	signup, err := s.auth.ResolveSignupCode(ctx, referralCode)
 	if err != nil {
 		return nil, err
 	}
+	referrerID = signup.ReferrerID
 	tx, err := s.auth.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -178,6 +179,9 @@ func (s *EmailOTPService) VerifyAndLogin(ctx context.Context, email, code, refer
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO wallets (user_id) VALUES ($1)`, userID)
 	if err != nil {
+		return nil, err
+	}
+	if err = attachPartnerTx(ctx, tx, userID, signup, "signup"); err != nil {
 		return nil, err
 	}
 	if err = s.auth.grantSignupBonusTx(ctx, tx, userID); err != nil {

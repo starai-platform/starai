@@ -64,6 +64,8 @@ type Handler struct {
 	contentI18n   *service.ContentI18nService
 	canvases      *service.CanvasService
 	subscriptions *service.SubscriptionService
+	partners      *service.PartnerService
+	entitlements  *service.EntitlementService
 	i18nBackfill  atomic.Bool
 	i18nUIWrite   sync.Mutex
 	documentCache documentTextCache
@@ -178,9 +180,30 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			auth.POST("/wallet/withdrawals", h.CreateWithdrawal)
 			auth.GET("/referrals/summary", h.ReferralSummary)
 			auth.PATCH("/referrals/:public_id/note", h.UpdateReferralNote)
+			auth.GET("/partner/me", h.PartnerMe)
+			auth.GET("/partner/codes", h.PartnerCodes)
+			auth.POST("/partner/codes", h.PartnerCreateCode)
+			auth.PATCH("/partner/codes/:id", h.PartnerUpdateCode)
+			auth.POST("/partner/codes/:id/disable", h.PartnerDisableCode)
+			auth.GET("/partner/subs", h.PartnerSubs)
+			auth.POST("/partner/subs", h.PartnerCreateSub)
+			auth.PATCH("/partner/subs/:id", h.PartnerUpdateSub)
+			auth.POST("/partner/subs/:id/invite", h.PartnerSubInvite)
+			auth.POST("/partner/subs/:id/stop", h.PartnerStopSub)
+			auth.GET("/partner/stats", h.PartnerStats)
+			auth.GET("/partner/users", h.PartnerUsers)
+			auth.GET("/partner/commissions", h.PartnerCommissions)
+			auth.GET("/partner/statements", h.PartnerStatements)
+			auth.GET("/partner/statements/:id", h.PartnerStatement)
+			auth.GET("/partner/balance", h.PartnerBalance)
+			auth.GET("/partner/invites/:token", h.PartnerDescribeInvite)
+			auth.POST("/partner/invites/accept", h.PartnerAcceptInvite)
+			auth.GET("/partner/backfill", h.PartnerBackfillStatus)
+			auth.POST("/partner/backfill", h.PartnerBackfill)
 			auth.GET("/recharge/records", h.ListRechargeRecords)
 			auth.POST("/recharge/card", h.RedeemCard)
 			auth.POST("/payment/orders", h.CreatePaymentOrder)
+			auth.GET("/me/entitlements", h.GetMyEntitlements)
 			auth.GET("/subscriptions/me", h.GetMySubscription)
 			auth.POST("/subscriptions/orders", h.CreateSubscriptionOrder)
 			auth.POST("/subscriptions/upgrade-orders", h.CreateSubscriptionUpgradeOrder)
@@ -329,8 +352,29 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			adm.GET("/payment-packages", h.AdminListPaymentPackages)
 			adm.GET("/subscription-plans", h.AdminListSubscriptionPlans)
 			adm.POST("/subscription-plans", superAdminOnly, h.AdminUpsertSubscriptionPlan)
+			adm.GET("/users/:id/entitlements", h.AdminGetUserEntitlements)
+			adm.PUT("/users/:id/tier-override", h.AdminSetUserTierOverride)
+			adm.DELETE("/users/:id/tier-override", h.AdminClearUserTierOverride)
 			adm.GET("/subscriptions", h.AdminListSubscriptions)
 			adm.GET("/subscriptions/:id", h.AdminGetSubscription)
+			adm.GET("/partners", h.AdminListPartners)
+			adm.POST("/partners", superAdminOnly, h.AdminCreatePartner)
+			adm.GET("/partners/:id", h.AdminGetPartner)
+			adm.PATCH("/partners/:id/rate", superAdminOnly, h.AdminUpdatePartnerRate)
+			adm.POST("/partners/:id/stop", superAdminOnly, h.AdminStopPartner)
+			adm.POST("/partners/:id/adjustments", superAdminOnly, h.AdminAdjustPartner)
+			adm.GET("/partners/:id/users", h.AdminPartnerUsers)
+			adm.GET("/partners/:id/stats", h.AdminPartnerStats)
+			adm.GET("/partner-commissions", h.AdminPartnerCommissions)
+			adm.GET("/partner-refunds", h.AdminPartnerOrderRefunds)
+			adm.POST("/partner-refunds", superAdminOnly, h.AdminRegisterPartnerRefund)
+			adm.GET("/partner-statements", h.AdminPartnerStatements)
+			adm.POST("/partner-statements/run", superAdminOnly, h.AdminRunPartnerSettlement)
+			adm.GET("/partner-statements/:id", h.AdminPartnerStatement)
+			adm.GET("/partner-statements/:id/export", h.AdminExportPartnerStatement)
+			adm.POST("/partner-statements/:id/approve", superAdminOnly, h.AdminApprovePartnerStatement)
+			adm.GET("/partner-settings", h.AdminGetPartnerSettings)
+			adm.PUT("/partner-settings", superAdminOnly, h.AdminUpdatePartnerSettings)
 			adm.POST("/payment-packages", superAdminOnly, h.AdminCreatePaymentPackage)
 			adm.PATCH("/payment-packages/:id", superAdminOnly, h.AdminUpdatePaymentPackage)
 			adm.DELETE("/payment-packages/:id", superAdminOnly, h.AdminDeletePaymentPackage)
@@ -427,9 +471,13 @@ func (h *Handler) Register(c *gin.Context) {
 		util.BadRequest(c, "参数错误")
 		return
 	}
-	result, err := h.auth.Register(c.Request.Context(), req.Email, req.Password, req.Nickname, req.ReferralCode)
-	if err == service.ErrUserExists {
+	result, err := h.auth.Register(service.WithClientIP(c.Request.Context(), c.ClientIP()), req.Email, req.Password, req.Nickname, req.ReferralCode)
+	if errors.Is(err, service.ErrUserExists) {
 		util.Fail(c, 409, 409, "用户已存在")
+		return
+	}
+	if errors.Is(err, service.ErrInvalidReferralCode) {
+		util.BadRequest(c, err.Error())
 		return
 	}
 	if err != nil {
@@ -527,7 +575,7 @@ func (h *Handler) VerifyEmailCode(c *gin.Context) {
 		util.BadRequest(c, "参数错误")
 		return
 	}
-	res, err := h.emailOTP.VerifyAndLogin(c.Request.Context(), req.Email, req.Code, req.ReferralCode)
+	res, err := h.emailOTP.VerifyAndLogin(service.WithClientIP(c.Request.Context(), c.ClientIP()), req.Email, req.Code, req.ReferralCode)
 	if err != nil {
 		util.Fail(c, 400, 400, err.Error())
 		return
@@ -591,7 +639,7 @@ func (h *Handler) OAuthCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, site+"/auth/callback#error="+url.QueryEscape(errParam))
 		return
 	}
-	result, err := h.oauth.HandleCallback(ctx, provider, c.Query("code"), c.Query("state"), h.oauthRedirectURI(c, provider))
+	result, err := h.oauth.HandleCallback(service.WithClientIP(ctx, c.ClientIP()), provider, c.Query("code"), c.Query("state"), h.oauthRedirectURI(c, provider))
 	if err != nil {
 		c.Redirect(http.StatusFound, site+"/auth/callback#error="+url.QueryEscape(err.Error()))
 		return
@@ -1121,7 +1169,8 @@ func (h *Handler) CreatePaymentOrder(c *gin.Context) {
 			util.BadRequest(c, "不支持的支付渠道")
 			return
 		}
-		order, err = h.payment.CreatePendingPackageOrder(c.Request.Context(), userID, *selectedPackage)
+		payCtx := service.WithPaymentLocale(c.Request.Context(), requestContentLocale(c))
+		order, err = h.payment.CreatePendingPackageOrder(payCtx, userID, *selectedPackage)
 	}
 	if err != nil {
 		util.BadRequest(c, err.Error())
@@ -2391,7 +2440,7 @@ func (h *Handler) CreateTask(c *gin.Context) {
 	}
 	task, err := h.tasks.Create(c.Request.Context(), c.GetInt64("user_id"), input)
 	if err != nil {
-		util.BadRequest(c, err.Error())
+		writeTierOrBadRequest(c, err)
 		return
 	}
 	util.Created(c, task)

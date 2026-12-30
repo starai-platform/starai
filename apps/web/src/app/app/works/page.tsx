@@ -64,6 +64,15 @@ function collectMedia(work: Work): MediaItem[] {
   return items;
 }
 
+function tierBadges(metadata: Record<string, unknown> | undefined, td: (key: string, fallback: string) => string) {
+  if (!metadata) return [];
+  const badges: string[] = [];
+  if (metadata.watermarked === true) badges.push(td("tier.badge.watermarked", "含水印"));
+  if (metadata.commercial_use === true) badges.push(td("tier.badge.commercial", "可商用"));
+  if (metadata.commercial_use === false) badges.push(td("tier.badge.nonCommercial", "仅限个人非商业用途"));
+  return badges;
+}
+
 function displayType(kind: string) {
   if (kind === "video") return "视频";
   if (kind === "audio") return "音频";
@@ -400,6 +409,13 @@ export default function WorksPage() {
                   <div className="p-4">
                     <p className="line-clamp-2 text-sm leading-5 text-gray-800 dark:text-gray-100">{work.prompt || ts("未命名作品")}</p>
                     {publishStatus ? <span className="mt-2 inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">{publishStatus}</span> : null}
+                    {tierBadges(work.metadata as Record<string, unknown> | undefined, td).length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1" data-testid="work-tier-badges">
+                        {tierBadges(work.metadata as Record<string, unknown> | undefined, td).map((badge) => (
+                          <span key={badge} className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-200">{badge}</span>
+                        ))}
+                      </div>
+                    )}
                     <div className="mt-4 flex items-center justify-between gap-3 border-t border-gray-100 pt-3 dark:border-white/10">
                       <span className="text-xs text-gray-400">{new Date(work.created_at).toLocaleDateString()}</span>
                       <div className="flex items-center gap-1">
@@ -474,6 +490,13 @@ export default function WorksPage() {
                   ))}
                 </div>
                 <div className="mt-4 max-h-40 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-gray-700 dark:text-gray-200">{preview.work.prompt}</div>
+                {tierBadges(preview.work.metadata as Record<string, unknown> | undefined, td).length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1">
+                    {tierBadges(preview.work.metadata as Record<string, unknown> | undefined, td).map((badge) => (
+                      <span key={badge} className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-200">{badge}</span>
+                    ))}
+                  </div>
+                )}
                 {preview.work.metadata && Object.keys(preview.work.metadata).length > 0 ? (
                   <pre className="mt-3 max-h-32 overflow-auto rounded-xl bg-gray-50 p-2 text-[11px] text-gray-500 dark:bg-white/5">{JSON.stringify(preview.work.metadata, null, 2)}</pre>
                 ) : null}

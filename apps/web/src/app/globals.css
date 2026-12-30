@@ -46,30 +46,35 @@ body {
   background: rgb(34 211 238 / 0.08);
 }
 
-.infinite-canvas-flow select {
-  color-scheme: light;
-}
+@layer base {
+  :root {
+    color-scheme: light;
+  }
 
-.infinite-canvas-flow select option,
-.infinite-canvas-flow select optgroup {
-  background-color: rgb(255 255 255);
-  color: rgb(31 41 55);
+  .dark {
+    color-scheme: dark;
+  }
+
+  select option,
+  select optgroup {
+    background-color: rgb(255 255 255);
+    color: rgb(31 41 55);
+  }
+
+  .dark select option,
+  .dark select optgroup {
+    background-color: rgb(17 24 39);
+    color: rgb(243 244 246);
+  }
+
+  .dark select option:disabled {
+    color: rgb(107 114 128);
+  }
 }
 
 .dark .infinite-canvas-flow select {
-  color-scheme: dark;
   background-color: rgb(31 41 55);
   color: rgb(243 244 246);
-}
-
-.dark .infinite-canvas-flow select option,
-.dark .infinite-canvas-flow select optgroup {
-  background-color: rgb(17 24 39);
-  color: rgb(243 244 246);
-}
-
-.dark .infinite-canvas-flow select option:disabled {
-  color: rgb(107 114 128);
 }
 
 .dark .infinite-canvas-flow .react-flow__attribution {

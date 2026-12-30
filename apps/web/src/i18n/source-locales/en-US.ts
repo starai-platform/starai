@@ -528,7 +528,21 @@ const sourceTranslations: Record<string, string> = {
   "模型没有返回内容，请检查模型配置或上游服务。": "The model returned no content. Check the model configuration or upstream service.",
   "对话失败": "Chat failed",
   "当前模型不支持图片理解": "This model does not support image understanding",
-  "个视频": "videos"
+  "个视频": "videos",
+  "生成音频": "Generate audio",
+  "统一 API Key": "Unified API Key",
+  "平台模型编码": "Platform model code",
+  "标准 JSON 响应": "Standard JSON response",
+  "支持图片、视频与音频链路": "Supports image, video & audio pipelines",
+  "支持视频生成链路": "Supports video generation pipeline",
+  "支持图片生成链路": "Supports image generation pipeline",
+  "算力 / 秒": "Credits / sec",
+  "算力 / 次": "Credits / run",
+  "算力 / 张": "Credits / image",
+  "无/有视频输入": "without/with video input",
+  "上一页": "Previous",
+  "下一页": "Next",
+  "请先选择语音或音乐模型": "Please select a speech or music model first"
 };
 
 Object.assign(sourceTranslations, virtualTryOn);

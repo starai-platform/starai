@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	"golang.org/x/crypto/bcrypt"
@@ -37,6 +39,9 @@ func main() {
 
 	migrationsDir := findMigrationsDir()
 	ensureSchemaMigrations(ctx, pool)
+	if err := reconcilePartnerMigrations(ctx, pool, migrationsDir); err != nil {
+		log.Fatalf("reconcile renamed migrations: %v", err)
+	}
 	if action == "up" {
 		for _, f := range listMigrations(migrationsDir, ".up.sql", false) {
 			name := filepath.Base(f)
@@ -80,6 +85,37 @@ func main() {
 		fmt.Printf("rolled back %s\n", downName)
 	}
 	fmt.Println("Migrations rolled back")
+}
+
+// The feature branch shipped these migrations before upstream used 159 and 160.
+// Preserve applied_at and avoid replaying SQL that resets configured plan limits.
+func reconcilePartnerMigrations(ctx context.Context, pool *pgxpool.Pool, dir string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		for _, rename := range []struct{ old, current string }{
+			{"159_tier_entitlements.up.sql", "161_tier_entitlements.up.sql"},
+			{"160_partner_program.up.sql", "162_partner_program.up.sql"},
+		} {
+			var stored *string
+			err := tx.QueryRow(ctx, `SELECT checksum FROM schema_migrations WHERE filename=$1 FOR UPDATE`, rename.old).Scan(&stored)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			checksum, err := fileChecksum(filepath.Join(dir, rename.current))
+			if err != nil {
+				return err
+			}
+			if stored == nil || *stored != checksum {
+				return fmt.Errorf("cannot rename %s to %s: missing or mismatched checksum", rename.old, rename.current)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE schema_migrations SET filename=$1 WHERE filename=$2`, rename.current, rename.old); err != nil {
+				return fmt.Errorf("rename %s to %s: %w", rename.old, rename.current, err)
+			}
+		}
+		return nil
+	})
 }
 
 func listMigrations(dir, suffix string, reverse bool) []string {

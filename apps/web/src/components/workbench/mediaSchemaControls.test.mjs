@@ -332,7 +332,9 @@ test("submit guards distinguish required first-frame video, optional first-frame
   const stop = statements.findIndex((node) => ts.isVariableStatement(node) && node.declarationList.declarations[0].name.getText(source) === "requestVersion");
   assert.ok(stop > 0);
   const prefix = statements.slice(0, stop).map((node) => node.getText(source)).join("\n");
-  for (const [overrides, expected] of [
+  for (const [overrides, expected, expectedUpgrade = false] of [
+    [{ resolutionLock: () => "locked", params: { resolution: "1080p" } }, false, true],
+    [{ isVideo: false, isImage: true, tierAtLimit: true }, false, true],
     [{ videoConfig: { upload_profile: "first_frame", min_reference_images: 1 }, workbenchInputSchema: { required: ["first_frame"] }, videoMedia: { first_frame: { url: "test-image" }, reference_images: [] } }, true],
     [{ videoConfig: { upload_profile: "first_frame", min_reference_images: 1 }, workbenchInputSchema: { required: ["first_frame"] } }, false],
     [{ videoConfig: { upload_profile: "first_frame", min_reference_images: 0 } }, true],
@@ -351,9 +353,15 @@ test("submit guards distinguish required first-frame video, optional first-frame
   ]) {
     const composerErrors = [];
     const context = { videoMentionsEnabled: false, promptReferences: [], invalidVideoReferences, videoSelectionError, isVideo: true, isAudio: false, isImage: false, prompt: "test prompt", videoConfig: {}, audioConfig: {}, imageRuntime: {}, workbenchInputSchema: {}, params: {}, schemaProperties: (schema) => schema.properties || {}, videoMedia: { reference_images: [] }, refImages: [], isMiniMaxH3: false, isGatewayVideo: false, videoMaterialMode: "text", isAliyunMultimodal: false, isAliyunHappyHorse: false, isVeoFramePair: false, isVeoReference: false, isOmniReference: false, t: (key) => key, ts: (key) => key, setComposerError: (message) => composerErrors.push(message), ...overrides };
+    const upgrades = [];
+    context.resolutionLock ??= () => null;
+    context.tierAtLimit ??= false;
+    context.td = (_key, fallback) => fallback;
+    context.setTierUpgrade = (upgrade) => upgrades.push(upgrade);
     context.videoReferenceBudget ||= { total: 0, limit: undefined };
     execute(`async function validate() { ${prefix}\nreturn true; }`, context);
     assert.equal(await context.validate(), expected ? true : undefined);
+    assert.deepEqual(upgrades, [expectedUpgrade]);
     assert.equal(composerErrors.length, 1);
     assert.equal(composerErrors[0] === "", expected);
   }

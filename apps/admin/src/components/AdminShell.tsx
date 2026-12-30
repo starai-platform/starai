@@ -29,6 +29,9 @@ import {
   Users,
   Crown,
   CalendarCheck,
+  Handshake,
+  Coins,
+  FileSpreadsheet,
 } from "lucide-react";
 import { clearAdminSession, hasAdminSession } from "@/lib/api";
 import { AdminBrand } from "./AdminBrand";
@@ -67,6 +70,14 @@ const NAV_GROUPS = [
       { href: "/admin/announcements", label: "公告管理", icon: Bell },
       { href: "/admin/forms", label: "表单管理", icon: ListChecks },
       { href: "/admin/gallery", label: "灵感广场", icon: GalleryHorizontalEnd },
+    ],
+  },
+  {
+    title: "代理管理",
+    items: [
+      { href: "/admin/partners", label: "代理列表", icon: Handshake },
+      { href: "/admin/partner-commissions", label: "分成明细", icon: Coins },
+      { href: "/admin/partner-statements", label: "代理对账单", icon: FileSpreadsheet },
     ],
   },
   {

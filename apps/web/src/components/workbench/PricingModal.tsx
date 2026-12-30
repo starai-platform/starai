@@ -113,7 +113,7 @@ export function PricingModal({
   const currency = typeof price?.currency === "string" && price.currency ? price.currency : "";
   const toComputeText = (rate: number | null, digits = 2) => {
     const compute = upstreamCostToCompute(rate, price);
-    return compute === null ? "--" : formatTokenAmount("", compute.toFixed(digits));
+    return compute === null ? "--" : formatTokenAmount("", compute.toFixed(digits), ts("算力"));
   };
   const surchargePerM = num(price?.surcharge_per_m);
   const isSeedanceDynamic = billingType === "dynamic" && price?.strategy === "seedance_2_tokens";
@@ -390,7 +390,7 @@ export function PricingModal({
                         <div key={row.key} className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-white/5">
                           <div className="text-xs text-gray-400">{row.label}</div>
                           <div className="mt-1 text-2xl font-bold text-gray-900 dark:text-gray-100">
-                            {row.value === null ? "--" : formatTokenAmount(currency, formatPerM(row.value))}
+                            {row.value === null ? "--" : formatTokenAmount(currency, formatPerM(row.value), ts("算力"))}
                           </div>
                           <div className="mt-1 text-xs text-gray-400">/ 1M Tokens</div>
                         </div>
